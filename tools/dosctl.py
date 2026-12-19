@@ -54,7 +54,7 @@ def run(cmd, timeout=120):
 if __name__ == '__main__':
     c = sys.argv[1]
     if c == 'screen': print(screen())
-    elif c == 'type': typ(sys.argv[2].encode().decode('unicode_escape'))
+    elif c == 'type': typ(sys.argv[2].replace('\\n', '\n'))
     elif c == 'run':
         for cmd in sys.argv[2:]:
             r = run(cmd)
