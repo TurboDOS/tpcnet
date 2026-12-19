@@ -1,0 +1,13 @@
+refs/
+tdfsd/
+cdrive/
+images/
+srv/
+build/
+run/*.log
+run/*.pid
+run/*.sock
+run/*.pcap
+run/*.bin
+run/trace.txt
+run/tdfsd
