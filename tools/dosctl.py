@@ -47,7 +47,7 @@ def run(cmd, timeout=120):
     while time.time() - t < timeout:
         sc = screen()
         last = sc.split('\n')[-1] if sc else ''
-        if sc != before and len(last) == 2 and last[1] == '>':
+        if sc != before and last.endswith('>') and len(last) < 40:
             return sc
         time.sleep(0.5)
     return screen() + '\n[timeout]'
