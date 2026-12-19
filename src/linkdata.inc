@@ -4,6 +4,14 @@ pdsig      db  'PKT DRVR'
 ethtype    db  88h,0B5h
 bcast      db  0FFh,0FFh,0FFh,0FFh,0FFh,0FFh
 
+%ifdef LKSTATS
+           db  'LKST'
+st_up      dw  0
+st_drop    dw  0
+st_full    dw  0
+st_data    dw  0
+st_dup     dw  0
+%endif
 uptr:
 uoff       dw  0
 useg       dw  0

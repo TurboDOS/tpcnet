@@ -1,0 +1,47 @@
+From 459058d8f4edb6295ba0fee194b5da57fbcb12fe Mon Sep 17 00:00:00 2001
+From: John Lodden <jrl@lodden.com>
+Date: Sat, 19 Dec 2026 15:35:52 -0500
+Subject: [PATCH 3/3] C30: make a read-only file writable before storing its
+ attributes
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/fs.c | 15 +++++++++------
+ 1 file changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/src/fs.c b/src/fs.c
+index 49b7c34..70d62a8 100644
+--- a/src/fs.c
++++ b/src/fs.c
+@@ -1017,6 +1017,14 @@ static int c_setattr(struct rq *q)
+     struct stat st;
+     if (stat(path, &st))
+         return 0xFF;
++    mode_t m = st.st_mode & 07777;
++    if (fcb[9] & 0x80)
++        m &= ~(mode_t)0222;
++    else
++        m |= S_IWUSR | ((m & S_IRGRP) ? S_IWGRP : 0);
++    /* a read-only file takes no xattr: make it writable first */
++    if ((m & S_IWUSR) && m != (st.st_mode & 07777))
++        chmod(path, m);
+     if (attr_set(path, attrs_from_name(fcb + 1)))
+         logmsg(0, "%s: cannot store attributes: %s", path, strerror(errno));
+     /* before the mode change: a read-only file takes no xattr */
+@@ -1033,12 +1041,7 @@ static int c_setattr(struct rq *q)
+                 logmsg(0, "%s: truncate failed: %s", path, strerror(errno));
+         }
+     }
+-    mode_t m = st.st_mode & 07777;
+-    if (fcb[9] & 0x80)
+-        m &= ~(mode_t)0222;
+-    else
+-        m |= S_IWUSR | ((m & S_IRGRP) ? S_IWGRP : 0);
+-    if (m != (st.st_mode & 07777))
++    if (!(m & S_IWUSR) && m != (st.st_mode & 07777))
+         chmod(path, m);
+     return 0;
+ }
+-- 
+2.47.3
+

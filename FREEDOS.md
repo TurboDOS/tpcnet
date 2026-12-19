@@ -1,6 +1,11 @@
 # TurboDOS/PC on FreeDOS: what it would take
 
-Assessment, 2026-12-19. Not tested on FreeDOS yet.
+Assessment, 2026-12-19.
+
+**Outcome (same day):** John chose option 2. TPCRDR.COM (`src/tpcrdr.asm`,
+see the README) is that redirector; it works on MS-DOS 3.31 and FreeDOS 1.4
+in QEMU. It took about a day, not weeks: the link code and the TurboDOS/PC
+message formats were already worked out. Printing and locks are still to do.
 
 ## How TURBOPC2 hooks DOS (from its code)
 

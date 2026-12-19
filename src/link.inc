@@ -136,6 +136,9 @@ xmit:   push    es
 upcall: push    bx
         or      ax,ax
         jnz     .done
+%ifdef LKSTATS
+        inc     word [cs:st_up]
+%endif
         xor     di,di
         mov     es,di
         cmp     cx,SLOTSZ
@@ -154,7 +157,15 @@ upcall: push    bx
         lea     di,[ring+bx]
         push    cs
         pop     es
-.x:     pop     bx
+.x:
+%ifdef LKSTATS
+        mov     bx,es
+        or      bx,bx
+        jnz     .y
+        inc     word [cs:st_drop]
+.y:
+%endif
+        pop     bx
         retf
 .done:  mov     bl,[cs:rin]
         xor     bh,bh
@@ -173,7 +184,9 @@ service:
         push    es
         push    cs
         pop     es
-.next:  mov     bl,[rout]
+.next:  cmp     byte [npend],NPEND   ; no room for another message: leave
+        jae     .timers                 ; the frames in the ring for later
+        mov     bl,[rout]
         xor     bh,bh
         cmp     byte [slotst+bx],2
         jne     .timers
@@ -304,6 +317,14 @@ frame:  ; for us only (unicast to our MAC)
         jmp     sendhello
 
 .data:  and     ah,1
+%ifdef LKSTATS
+        inc     word [st_data]
+        cmp     ah,[lastrx]
+        jne     .new
+        inc     word [st_dup]
+        jmp     .dup
+.new:
+%endif
         cmp     ah,[lastrx]
         je      .dup
         cmp     cx,11
@@ -313,7 +334,14 @@ frame:  ; for us only (unicast to our MAC)
         cmp     cx,PENDSZ
         ja      .ret
         cmp     byte [npend],NPEND
+%ifdef LKSTATS
+        jb      .room
+        inc     word [st_full]
+        ret
+.room:
+%else
         jae     .ret            ; no room: no ACK, the retry waits for us
+%endif
         ; store it at pending slot (pin + npend) mod NPEND
         push    ax
         mov     al,[pin]
