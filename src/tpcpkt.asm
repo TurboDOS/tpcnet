@@ -106,7 +106,7 @@ leave:  pop     es
         retf
 
 ; ---------------------------------------------------------------------------
-; Network parameter block (Guide chapter 4). Patch with tools/tpccfg.py.
+; Network parameter block (Guide chapter 4). Patch it in the file (no tool yet).
 
 npb:
         db      0               ; 0  user number of the root directory
