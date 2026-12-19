@@ -24,7 +24,7 @@ TPCRDR exists: [FREEDOS.md](FREEDOS.md).
 | `src/tpcname.asm` → `TPCNAME.COM` | INT 21h AH=60h (truename) for TurboDOS/PC's drives, so DOS 3.31 COPY works |
 | `src/link.inc`, `linkdef.inc`, `linkdata.inc` | tdfsd link protocol over a DOS packet driver, shared by TPCRDR and TPCPKT |
 | `build.sh` | assembles all three into `build/` (and copies them to `cdrive/`) |
-| `patches-tdfsd/` | the tdfsd changes DOS clients need (branch `tpc-polled-peer`, tdfsd PR 4) |
+| `patches-tdfsd/` | the tdfsd changes DOS clients need, as patches (all in tdfsd main since PR 4 and PR 6) |
 | `run/` | QEMU test rig: MS-DOS 3.31 and FreeDOS 1.4 VMs, a private tdfsd, boot floppy builder |
 | `tools/` | `dosctl.py` (type keys, read the screen via the QEMU monitor), `shot.sh` (screenshot), `trace.py` (decode a tdfsd frame trace), `fat12.py` (put files on a floppy image) |
 | `DESIGN.md`, `FREEDOS.md` | design notes, FreeDOS assessment |
@@ -125,8 +125,8 @@ Don't run CFGTPC on this TURBOPC.DRV: it is not the ICM driver.
 
 ## On tdfsd
 
-Both ways need a tdfsd with the `tpc-polled-peer` changes (tdfsd PR 4,
-or `patches-tdfsd/`). In tdfsd.conf:
+Both ways need a tdfsd with the DOS client changes: tdfsd main from
+2026-12-19 on (PR 4 and PR 6), or an older tdfsd with `patches-tdfsd/`. In tdfsd.conf:
 
 `ether = eth0` (real NIC, CAP_NET_RAW) or `ether = udp:HOST:PORT` (QEMU), as
 for the CKTNE2 slaves, and the default node address 0x0101. The changes:
