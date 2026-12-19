@@ -54,7 +54,7 @@ different, and DOS 2 has none).
 | DOS | TPCRDR | TurboDOS/PC + TURBOPC.DRV |
 |---|---|---|
 | MS-DOS 3.31 | tested (QEMU) | tested (QEMU) |
-| FreeDOS 1.4 (FreeCOM 0.86) | tested (QEMU) | not tested; expected to fail (see FREEDOS.md) |
+| FreeDOS 1.4 (FreeCOM 0.86) | tested (QEMU; runs in turbodos-lab as fdos-1) | not tested; expected to fail (see FREEDOS.md) |
 | MS-DOS / PC DOS 3.1-3.3 | should work (same layout as 3.31), untested | should work, untested |
 | MS-DOS / PC DOS 4.0-6.22 | should work (DOS 4 layout, extended open), untested | untested (TurboDOS/PC 1.08 predates DOS 4) |
 | DR-DOS, Windows 9x DOS mode | untested | untested |
@@ -156,6 +156,7 @@ FDHDA=copy-of-FD14LITE.img run/qemu-fd.sh   # FreeDOS 1.4 (installer: English,
 tools/shot.sh out.png      # screenshot (FreeDOS text is not at B800:0)
 run/mkfloppy.sh OUT.img 5          # DOS 3.31 boot floppy with TurboDOS/PC
 RDR=1 run/mkfloppy.sh OUT.img 5    # ... with TPCRDR (the turbodos-lab dos-1 floppies)
+FD=1 run/mkfloppy.sh OUT.img 5     # FreeDOS 1.4 floppy with TPCRDR (turbodos-lab fdos-1)
 ```
 
 `cdrive/` needs the TurboDOS/PC files and `ne2000q.com`: the isa8_eth
@@ -180,6 +181,13 @@ Not yet: printing and record locks in TPCRDR (INT 2Fh 1125h/1126h, 110Ah);
 TurboDOS/PC remote printing (TURBOPRN, spooling) and locking with SHARE;
 a real PC on real Ethernet; link protocol version 2 (ACK carried in DATA:
 half the frames per request).
+
+The FreeDOS floppy starts from `images/FD14BOOT.img`, an empty floppy
+made bootable with FreeDOS 1.4's `SYS C: A:` (KERNEL.SYS and COMMAND.COM
+only), plus a few tools from the LiteUSB image's `FREEDOS\BIN` kept in
+`images/fd14/bin`. It has no serial console: FreeCOM does not read
+input after `CTTY AUX` (the kernel's AUX read gives up when the BIOS
+times out), so use the screen.
 
 On the FreeDOS 1.4 live image F: is already taken, so TPCRDR's default
 attaches G: to M: there; give letters on the command line instead.

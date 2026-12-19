@@ -1,5 +1,6 @@
 #!/bin/sh
-# Build TURBOPC.DRV and copy it to the test C: drive.
+# Build TURBOPC.DRV, TPCRDR.COM and TPCNAME.COM into build/
+# and copy them to the test C: drive.
 set -e
 cd "$(dirname "$0")"
 NASM=${NASM:-$HOME/src/turbodos-lab/tools/bin/nasm}
@@ -10,4 +11,4 @@ $NASM -f bin -i src/ -o build/TPCRDR.COM -l build/tpcrdr.lst src/tpcrdr.asm
 cp build/TPCRDR.COM cdrive/tpcrdr.com
 $NASM -f bin -o build/TPCNAME.COM src/tpcname.asm
 cp build/TPCNAME.COM cdrive/tpcname.com
-ls -l build/TURBOPC.DRV
+ls -l build/TURBOPC.DRV build/TPCRDR.COM build/TPCNAME.COM
