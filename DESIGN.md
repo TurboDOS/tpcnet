@@ -3,6 +3,10 @@
 Goal: an MS-DOS 3.31 PC with an NE2000 card uses tdfsd drives and printers
 through the original TurboDOS/PC 1.08 redirector (TURBOPC2.COM).
 
+This was the first design (TPCPKT, below). The second piece, TPCRDR, is a
+new redirector on the DOS INT 2Fh AX=11xxh interface that sends the same
+messages itself; see the end of this file and the README.
+
 ## What is already there
 
 * **TURBOPC2.COM** (TurboDOS/PC 1.08) is the drive and print redirector. It
@@ -59,10 +63,42 @@ faster program loads from remote drives; a real PC test over AF_PACKET.
 ## Test rig (all in ~/src/tpcnet, John's originals untouched)
 
 * `run/qemu-dos.sh`: MS-DOS 3.31 floppy (snapshot), C: = `cdrive/` via
-  QEMU vvfat, `ne2k_isa` at 0x300 IRQ 3, frames over UDP.
+  QEMU vvfat, `ne2k_isa` at 0x300 IRQ 5, frames over UDP.
 * `tools/dosctl.py`: type keys and read the text screen over the QEMU
   monitor, for scripted tests.
 * A separate tdfsd instance with its own config and directories, so the
   running lab is not disturbed.
 * `refs/`: clones of isa8_eth and mTCP (reference only; mTCP's packet
-  driver code shows the calling conventions).
+  driver code shows the calling conventions), and EtherDFS-3 (its
+  DOSSTRUC.H has the DOS 3 and DOS 4+ data layouts TPCRDR uses).
+
+## TPCRDR: a new redirector (2026-12-19)
+
+TurboDOS/PC hooks INT 21h itself, uses undocumented DOS 3 details and does
+not run on FreeDOS (FREEDOS.md). TPCRDR instead registers its drives with
+DOS the way MSCDEX and EtherDFS do:
+
+* At start: find the packet driver, HELLO to tdfsd, T0 with PID FF (drop
+  any sessions of an earlier run), set each drive's CDS entry to
+  "network + physical" with path `X:\`, hook INT 2Fh, stay resident.
+* DOS then builds full path names itself and calls INT 2Fh AX=11xxh for
+  every file operation on those drives. TPCRDR reads its arguments from
+  the swappable data area (file names, search attributes, open mode, DTA)
+  and the SFT, with the offsets for DOS 3.1-3.3 or DOS 4+ chosen by the
+  DOS version.
+* Each call becomes the TurboDOS messages TurboDOS/PC sends (table in the
+  README). Open files are kept in a 24-entry table of TurboDOS FCBs (with
+  tdfsd's handle token); the SFT's start-cluster field holds the index.
+* Searches: tdfsd keeps one search per session, so the DOS search block
+  records how many entries were taken and a search id; if another search
+  ran in between, TPCRDR searches again and skips.
+* FCB opens (old tools such as DOS 3.31 COMP) need INT 2Fh AX=120Ch after
+  the SFT is filled, or DOS reports "FCB unavailable".
+* It runs on its own 768-byte stack and refuses to be re-entered.
+* Reads ask for at most 128 records at a time: tdfsd queues all the
+  continuation replies at once (LK_TXQ 160).
+
+The link code (`src/link.inc`) is shared with TPCPKT. One fix came from
+TPCRDR's testing: when the 4-message receive queue is full, the frames now
+stay in the packet ring instead of being dropped; before, about 8% of
+frames in long reads were lost and cost a 500 ms resend each.
