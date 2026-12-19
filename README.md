@@ -1,22 +1,77 @@
 # tpcnet: tdfsd drives for DOS over a packet driver
 
 An MS-DOS or FreeDOS PC with an NE2000 (or any card with a DOS packet
-driver) uses the drives of a tdfsd TurboDOS file server. There are two ways:
+driver) uses the drives of a [tdfsd](https://github.com/TurboDOS/tdfsd)
+TurboDOS file server over plain Ethernet. There are two ways:
 
 * **TPCRDR.COM**, a new network redirector on the DOS INT 2Fh AX=11xxh
-  interface (the one MSCDEX and EtherDFS use). Works on MS-DOS 3.1+ and
-  FreeDOS. Needs no TurboDOS/PC files.
+  interface (the one MSCDEX, LANtastic and EtherDFS use). Works on MS-DOS
+  3.1 and later and on FreeDOS. Needs no TurboDOS/PC files.
 * The original **TurboDOS/PC 1.08** redirector (TURBOPC2/TURBOPC3) with
   `TURBOPC.DRV` from here as its network driver. MS-DOS 3.x only.
 
 Both send the same TurboDOS 1.4x messages, so a PC can use either, and the
 tdfsd drives look the same from TurboDOS machines and from DOS, including
-TurboDOS/PC sub-directories. Design notes: [DESIGN.md](DESIGN.md).
+TurboDOS/PC sub-directories. Design notes: [DESIGN.md](DESIGN.md); why
+TPCRDR exists: [FREEDOS.md](FREEDOS.md).
+
+## What is in this repository
+
+| Path | What it is |
+|---|---|
+| `src/tpcrdr.asm` → `TPCRDR.COM` | the INT 2Fh redirector (TSR) |
+| `src/tpcpkt.asm` → `TURBOPC.DRV` | network driver for TurboDOS/PC 1.08 |
+| `src/tpcname.asm` → `TPCNAME.COM` | INT 21h AH=60h (truename) for TurboDOS/PC's drives, so DOS 3.31 COPY works |
+| `src/link.inc`, `linkdef.inc`, `linkdata.inc` | tdfsd link protocol over a DOS packet driver, shared by TPCRDR and TPCPKT |
+| `build.sh` | assembles all three into `build/` (and copies them to `cdrive/`) |
+| `patches-tdfsd/` | the tdfsd changes DOS clients need (branch `tpc-polled-peer`, tdfsd PR 4) |
+| `run/` | QEMU test rig: MS-DOS 3.31 and FreeDOS 1.4 VMs, a private tdfsd, boot floppy builder |
+| `tools/` | `dosctl.py` (type keys, read the screen via the QEMU monitor), `shot.sh` (screenshot), `trace.py` (decode a tdfsd frame trace), `fat12.py` (put files on a floppy image) |
+| `DESIGN.md`, `FREEDOS.md` | design notes, FreeDOS assessment |
+
+Not in git (see `.gitignore`): DOS disk images, the TurboDOS/PC
+distribution files, reference clones (`refs/`), the tdfsd working copy
+(`tdfsd/`) and test drives (`srv/`).
+
+## Build
+
+Needs NASM (any 2.x). The binaries are plain 8086 code.
+
+```
+./build.sh                       # NASM=/path/to/nasm ./build.sh to pick one
+```
+
+gives `build/TPCRDR.COM` (about 12.5 KB), `build/TURBOPC.DRV` and
+`build/TPCNAME.COM`.
+
+## DOS versions
+
+TPCRDR checks the DOS version at start and picks the DOS data layout for it
+(swappable data area offsets and the CDS entry size: one layout for DOS
+3.1-3.3, another for DOS 4 and later). It refuses DOS 3.0 and older (DOS 3.0's redirector interface is
+different, and DOS 2 has none).
+
+| DOS | TPCRDR | TurboDOS/PC + TURBOPC.DRV |
+|---|---|---|
+| MS-DOS 3.31 | tested (QEMU) | tested (QEMU) |
+| FreeDOS 1.4 (FreeCOM 0.86) | tested (QEMU) | not tested; expected to fail (see FREEDOS.md) |
+| MS-DOS / PC DOS 3.1-3.3 | should work (same layout as 3.31), untested | should work, untested |
+| MS-DOS / PC DOS 4.0-6.22 | should work (DOS 4 layout, extended open), untested | untested (TurboDOS/PC 1.08 predates DOS 4) |
+| DR-DOS, Windows 9x DOS mode | untested | untested |
+
+"Tested" means the list under [Tested](#tested) below. TPCRDR has no long
+file name support (INT 21h AX=71xxh), so under Windows 9x it would only see
+8.3 names, and it is not meant to run under Windows itself.
+
+Memory: TPCRDR stays resident in about 11.5 KB of conventional memory
+(it does not load itself high; LOADHIGH should work where DOS has UMBs,
+but that is untested).
+Any 8086 or later CPU.
 
 ## TPCRDR on the PC
 
 ```
-CONFIG.SYS:    LASTDRIVE=Z
+CONFIG.SYS:    LASTDRIVE=Z  (FreeDOS: FDCONFIG.SYS, already there by default)
 NE2000 0x60 5 0x300     (packet driver: INT 60h, IRQ, I/O base)
 TPCRDR                  (F:=A G:=B ... M:=H)
 TPCRDR H:=A Q:=C        (or choose: DOS drive = tdfsd drive)
@@ -45,20 +100,14 @@ What it does with each DOS call:
 | free space | T19 |
 
 Dates are 1-01-80: TurboDOS keeps none. Record locking (INT 21h AH=5Ch)
-is accepted and ignored for now.
+is accepted and ignored for now, and there is no printing yet: use
+TurboDOS/PC on a PC that needs to print to tdfsd. To remove TPCRDR,
+reboot (there is no unload).
 
 ## TurboDOS/PC on the PC
 
-Pieces:
-
-| File | What it is |
-|---|---|
-| `src/tpcrdr.asm` → `TPCRDR.COM` | the INT 2Fh redirector (above) |
-| `src/link.inc` | tdfsd link protocol over a packet driver, shared by both |
-| `src/tpcpkt.asm` → `TURBOPC.DRV` | TurboDOS/PC network driver: tdfsd link protocol in raw Ethernet frames (EtherType 0x88B5) through the packet driver |
-| `src/tpcname.asm` → `TPCNAME.COM` | small TSR that answers INT 21h AH=60h (truename) for the remote drives, so DOS 3.31 COPY works |
-| `tdfsd/` (branch `tpc-polled-peer`) | tdfsd with the server-side changes TurboDOS/PC needs (see below) |
-| `run/`, `tools/` | QEMU test rig |
+TURBOPC.DRV carries the tdfsd link protocol in raw Ethernet frames
+(EtherType 0x88B5) through the packet driver. On MS-DOS 3.x load:
 
 ```
 NE2000 0x60 3 0x300     (packet driver: INT 60h, IRQ, I/O base)
@@ -76,8 +125,11 @@ Don't run CFGTPC on this TURBOPC.DRV: it is not the ICM driver.
 
 ## On tdfsd
 
+Both ways need a tdfsd with the `tpc-polled-peer` changes (tdfsd PR 4,
+or `patches-tdfsd/`). In tdfsd.conf:
+
 `ether = eth0` (real NIC, CAP_NET_RAW) or `ether = udp:HOST:PORT` (QEMU), as
-for the CKTNE2 slaves. Use the `tpc-polled-peer` branch:
+for the CKTNE2 slaves, and the default node address 0x0101. The changes:
 
 * HELLO flags bit 0 marks a polled peer. TurboDOS/PC only runs the link
   while DOS is in a network call, so tdfsd must not PING it or drop its
@@ -102,6 +154,8 @@ run/rdrtest.sh             # rebuild TPCRDR, boot DOS 3.31 with LASTDRIVE=Z, loa
 FDHDA=copy-of-FD14LITE.img run/qemu-fd.sh   # FreeDOS 1.4 (installer: English,
                            # "No - Return to DOS"); D: = cdrive/
 tools/shot.sh out.png      # screenshot (FreeDOS text is not at B800:0)
+run/mkfloppy.sh OUT.img 5          # DOS 3.31 boot floppy with TurboDOS/PC
+RDR=1 run/mkfloppy.sh OUT.img 5    # ... with TPCRDR (the turbodos-lab dos-1 floppies)
 ```
 
 `cdrive/` needs the TurboDOS/PC files and `ne2000q.com`: the isa8_eth
