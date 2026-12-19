@@ -1,0 +1,203 @@
+From 873885c71cebde8f133e12e52093d86745105ec6 Mon Sep 17 00:00:00 2001
+From: John <jrl@lodden.com>
+Date: Sat, 19 Dec 2026 14:33:48 -0500
+Subject: [PATCH 1/2] TurboDOS/PC clients: polled peers, sub-directory entries
+
+A HELLO with flags bit 0 (LK_HF_POLLED) marks a peer that runs the link
+only during its own requests, such as the TurboDOS/PC packet-driver
+driver TPCPKT: tdfsd does not PING it or time it out between requests.
+
+TurboDOS/PC keeps MS-DOS sub-directories as empty f2 files: "." and
+".." entries in the sub-directory's user area (host files .TPCDOT and
+.TPCDOTDOT) and the user number they point to as the last-record byte
+count (C30 with f6). An empty host file has no last record, so that
+count is kept in the user.turbodos.lrbc xattr and returned by open and
+in directory entries.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/fs.c    | 70 +++++++++++++++++++++++++++++++++++++++++++++--------
+ src/link.c  |  5 ++--
+ src/tdfsd.h |  2 ++
+ 3 files changed, 65 insertions(+), 12 deletions(-)
+
+diff --git a/src/fs.c b/src/fs.c
+index cc6d6db..49b7c34 100644
+--- a/src/fs.c
++++ b/src/fs.c
+@@ -237,10 +237,35 @@ static int valid_char(int c)
+     return c > ' ' && c < 0x7F && !strchr(".?*:;,=<>[]|/\\\"", c);
+ }
+ 
++/* TurboDOS/PC keeps the MS-DOS "." and ".." entries of a sub-directory as
++ * files of those names in the sub-directory's user area.  On the host they
++ * are hidden dot files. */
++#define HOST_DOT ".TPCDOT"
++#define HOST_DOTDOT ".TPCDOTDOT"
++
++static int dots11(const uint8_t *n)
++{
++    int k = 0;
++    while (k < 2 && (n[k] & 0x7F) == '.')
++        k++;
++    if (k == 0)
++        return 0;
++    for (int i = k; i < 11; i++)
++        if ((n[i] & 0x7F) != ' ')
++            return 0;
++    return k;
++}
++
+ /* Host name -> 11-byte FCB name.  Returns 0 if it doesn't fit 8.3. */
+ static int host_to_11(const char *h, uint8_t out[11])
+ {
+     memset(out, ' ', 11);
++    if (!strcasecmp(h, HOST_DOT) || !strcasecmp(h, HOST_DOTDOT)) {
++        out[0] = '.';
++        if (strlen(h) > strlen(HOST_DOT))
++            out[1] = '.';
++        return 1;
++    }
+     const char *dot = strrchr(h, '.');
+     size_t nl = dot ? (size_t)(dot - h) : strlen(h);
+     size_t tl = dot ? strlen(dot + 1) : 0;
+@@ -264,6 +289,11 @@ static int host_to_11(const char *h, uint8_t out[11])
+ static int name11_to_host(const uint8_t *n, char *out)
+ {
+     int k = 0, i;
++    int dots = dots11(n);
++    if (dots) {
++        strcpy(out, dots == 1 ? HOST_DOT : HOST_DOTDOT);
++        return 1;
++    }
+     for (i = 0; i < 8 && (n[i] & 0x7F) != ' '; i++) {
+         int c = toupper(n[i] & 0x7F);
+         if (!valid_char(c))
+@@ -340,6 +370,19 @@ static int attr_set(const char *path, unsigned bits)
+     return setxattr(path, XATTR_NAME, &b, 1, 0) ? -1 : 0;
+ }
+ 
++/* The last-record byte count of an empty file.  TurboDOS/PC stores the user
++ * number a sub-directory entry points to there (C30 with f6), and a host
++ * file of 0 bytes has no last record to hold it. */
++#define XATTR_LRBC "user.turbodos.lrbc"
++
++static uint8_t lrbc_get(const char *path)
++{
++    uint8_t b = 0;
++    if (getxattr(path, XATTR_LRBC, &b, 1) != 1)
++        return 0;
++    return b;
++}
++
+ static int host_ro(const struct stat *st)
+ {
+     return !(st->st_mode & S_IWUSR);
+@@ -443,7 +486,7 @@ static void list_user(int drv, int user, struct fent **v, int *n, int *cap)
+         memcpy(f->name, n11, 11);
+         uint64_t recs = ((uint64_t)st.st_size + 127) / 128;
+         f->nrec = recs > MAXREC ? MAXREC : (uint32_t)recs;
+-        f->lastbytes = (uint8_t)(st.st_size % 128);
++        f->lastbytes = st.st_size ? (uint8_t)(st.st_size % 128) : lrbc_get(p);
+         f->attr = attr_get(p);
+         f->ro = host_ro(&st);
+     }
+@@ -811,6 +854,8 @@ static int c_open(struct rq *q)
+         return 0xFF;
+     uint8_t last = 0;
+     uint32_t nrec = handle_nrec(h, &last);
++    if (nrec == 0)
++        last = lrbc_get(path); /* a sub-directory entry: its user number */
+     uint32_t ext = (uint32_t)(fcb[F_S2] & 0x3F) * 32 + (fcb[F_EX] & 0x1F);
+     if (q->fn != 44)
+         ext = fcb[F_EX] & 0x1F; /* C15 zeroes S2; T44 does not */
+@@ -974,22 +1019,27 @@ static int c_setattr(struct rq *q)
+         return 0xFF;
+     if (attr_set(path, attrs_from_name(fcb + 1)))
+         logmsg(0, "%s: cannot store attributes: %s", path, strerror(errno));
+-    mode_t m = st.st_mode & 07777;
+-    if (fcb[9] & 0x80)
+-        m &= ~(mode_t)0222;
+-    else
+-        m |= S_IWUSR | ((m & S_IRGRP) ? S_IWGRP : 0);
+-    if (m != (st.st_mode & 07777))
+-        chmod(path, m);
++    /* before the mode change: a read-only file takes no xattr */
+     if (fcb[6] & 0x80) { /* f6: set the last record byte count */
+-        unsigned cnt = fcb[F_CR];
++        uint8_t cnt = fcb[F_CR];
+         off_t size = st.st_size;
+-        if (size > 0 && cnt > 0 && cnt < 128) {
++        if (size == 0) {
++            if (cnt ? setxattr(path, XATTR_LRBC, &cnt, 1, 0)
++                    : (removexattr(path, XATTR_LRBC) && errno != ENODATA && errno != ENOTSUP))
++                logmsg(0, "%s: cannot store the byte count: %s", path, strerror(errno));
++        } else if (cnt > 0 && cnt < 128) {
+             off_t full = ((size + 127) / 128) * 128;
+             if (truncate(path, full - 128 + cnt))
+                 logmsg(0, "%s: truncate failed: %s", path, strerror(errno));
+         }
+     }
++    mode_t m = st.st_mode & 07777;
++    if (fcb[9] & 0x80)
++        m &= ~(mode_t)0222;
++    else
++        m |= S_IWUSR | ((m & S_IRGRP) ? S_IWGRP : 0);
++    if (m != (st.st_mode & 07777))
++        chmod(path, m);
+     return 0;
+ }
+ 
+diff --git a/src/link.c b/src/link.c
+index 4d42c03..21ea31a 100644
+--- a/src/link.c
++++ b/src/link.c
+@@ -272,6 +272,7 @@ static void frame_in(struct link *lk, uint64_t now)
+             lk->peer_boot = boot;
+         }
+         lk->peer_version = pl[0];
++        lk->peer_flags = pl[1];
+         lk->hello_ok = 1;
+         if (seq == 0)
+             send_hello(lk, 1);
+@@ -362,7 +363,7 @@ void link_timer(struct link *lk, uint64_t now)
+             logmsg(2, "link %d: resend %d", lk->id, lk->sends);
+         }
+     }
+-    if (lk->peer_known && now >= lk->ping_at) {
++    if (lk->peer_known && !(lk->peer_flags & LK_HF_POLLED) && now >= lk->ping_at) {
+         if (lk->pings >= LK_MAXPINGS) {
+             logmsg(0, "link %d: peer silent for %d s, treating it as gone", lk->id,
+                    (int)((now - lk->last_rx) / 1000));
+@@ -387,7 +388,7 @@ uint64_t link_next_deadline(struct link *lk)
+         d = lk->hello_at;
+     if (lk->awaiting_ack && lk->retry_at < d)
+         d = lk->retry_at;
+-    if (lk->peer_known && lk->ping_at < d)
++    if (lk->peer_known && !(lk->peer_flags & LK_HF_POLLED) && lk->ping_at < d)
+         d = lk->ping_at;
+     return d;
+ }
+diff --git a/src/tdfsd.h b/src/tdfsd.h
+index 0c53ae6..66feed1 100644
+--- a/src/tdfsd.h
++++ b/src/tdfsd.h
+@@ -24,6 +24,7 @@
+ #define LK_PIGGY 0x80
+ #define LK_PIGGY_SEQ 0x40
+ #define LK_ACKNOW 0x20 /* sender has more DATA queued: ACK at once */
++#define LK_HF_POLLED 0x01 /* HELLO flag: peer runs the link only during its own requests */
+ #define LK_MAXFRAME 196   /* type + seq + payload + crc, unstuffed */
+ #define LK_MAXMSG 184     /* largest TurboDOS message (MSGLEN 0xB8) */
+ #define LK_RETRY_MS 500
+@@ -127,6 +128,7 @@ struct link {
+     int last_rx_seq;      /* -1 = none */
+     int ack_pending;      /* -1 = none, else seq of a DATA not yet acknowledged */
+     int peer_version;     /* from the peer's HELLO */
++    int peer_flags;       /* HELLO flags byte, LK_HF_* */
+ 
+     /* transmit side */
+     uint8_t txseq;
+-- 
+2.47.3
+
