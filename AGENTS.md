@@ -1,0 +1,155 @@
+# AGENTS.md: working on tpcnet
+
+tpcnet puts the drives of [tdfsd](https://github.com/TurboDOS/tdfsd), the
+Linux TurboDOS file server, on an MS-DOS or FreeDOS PC through a DOS packet
+driver (an NE2000 in practice). Two clients share one link layer:
+
+* **TPCRDR.COM**: a new network redirector on the DOS INT 2Fh AX=11xxh
+  interface (as MSCDEX and EtherDFS use). MS-DOS 3.1 and later, FreeDOS.
+  This is the direction John wants: new code on the DOS redirector API, not
+  on the old TurboDOS/PC drivers.
+* **TURBOPC.DRV**: a network driver for the original TurboDOS/PC 1.08
+  redirector (TURBOPC2/TURBOPC3). MS-DOS 3.x only.
+
+Read README.md, DESIGN.md and FREEDOS.md before changing behaviour.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src/tpcrdr.asm` | TPCRDR, the INT 2Fh redirector (TSR) |
+| `src/tpcpkt.asm` | TURBOPC.DRV for TurboDOS/PC |
+| `src/tpcname.asm` | TPCNAME.COM: INT 21h AH=60h truename for TurboDOS/PC drives |
+| `src/link.inc`, `linkdef.inc`, `linkdata.inc` | tdfsd link protocol over a packet driver, shared by TPCRDR and TPCPKT |
+| `build.sh` | assembles all three into `build/` and copies them to `cdrive/` |
+| `run/` | QEMU test rig: DOS 3.31 and FreeDOS VMs, a private tdfsd, `mkfloppy.sh` |
+| `tools/` | `dosctl.py` (keys and screen over the QEMU monitor), `shot.sh`, `trace.py` (decode a tdfsd frame trace), `fat12.py` |
+| `patches-tdfsd/` | the tdfsd changes DOS clients need; all are in tdfsd main now (PR 4, PR 6) |
+
+Not in git: `cdrive/` (TurboDOS/PC files, `ne2000q.com`), `images/` (DOS
+disk images), `refs/` (mTCP, isa8_eth, EtherDFS clones), `tdfsd/` (a
+working copy), `srv/` (test drives), `build/`. Several are third-party or
+commercial files: never add them.
+
+## Build and test
+
+```sh
+./build.sh                    # NASM=/path/to/nasm ./build.sh
+```
+
+build.sh defaults to the lab's nasm (`~/src/turbodos-lab/tools/bin/nasm`)
+and copies its outputs into `cdrive/`, so it fails where `cdrive/` does not
+exist. In a fresh clone, run the three `nasm` lines from build.sh yourself
+with `NASM=nasm`, or `mkdir cdrive` first. A clean assemble of all three
+is the only check that runs without the DOS images.
+
+The QEMU rig (needs the images and `cdrive/`, so John's machine only):
+
+```sh
+run/start-tdfsd.sh            # private tdfsd on UDP 7110, drives in srv/, trace in run/trace.txt
+run/restart.sh                # MS-DOS 3.31 with TurboDOS/PC files on C:
+tools/dosctl.py run 'tpcrdr' 'dir f:'
+run/rdrtest.sh                # rebuild TPCRDR, boot DOS 3.31 with LASTDRIVE=Z, load it
+FDHDA=copy-of-FD14LITE.img run/qemu-fd.sh   # FreeDOS 1.4
+tools/trace.py run/trace.txt
+```
+
+The rig's tdfsd is separate from the lab's (UDP 7110, not 7011), so tests
+here don't disturb the running lab. The lab's dos-1 and fdos-1 boot
+floppies come from `run/mkfloppy.sh` (`RDR=1` for TPCRDR, `FD=1` for
+FreeDOS); rebuild them after a change and copy them to the lab's `images/`.
+
+## Rules and gotchas
+
+* **8086 only.** Every source says `cpu 8086`; keep it so (real PCs, 8-bit
+  NE2000 cards).
+* **INT 2Fh and DOS versions.** TPCRDR reads the swappable data area and
+  SFT with offsets chosen by the DOS version: one layout for DOS 3.1-3.3,
+  another for DOS 4 and later (EtherDFS's DOSSTRUC.H is the reference). It
+  refuses DOS 3.0 and older. Tested: MS-DOS 3.31 and FreeDOS 1.4 in QEMU.
+  Everything else in the README table is untested; say so in any claim.
+* **FCB opens** need INT 2Fh AX=120Ch after the SFT is filled, or DOS
+  reports "FCB unavailable".
+* **Not re-entrant.** TPCRDR runs on its own 768-byte stack and refuses a
+  nested call (`busy`). Don't call DOS from inside a redirector handler
+  unless the call is known to be safe there.
+* **Reads** ask for at most 128 records per request (`MAXRD`): tdfsd
+  queues all continuation replies at once.
+* **Receive queue.** When the 4-message queue is full, frames stay in the
+  packet ring; dropping them cost a 500 ms resend on 8% of frames.
+* **Link protocol version 1** (`LKVER` in linkdef.inc): plain ACKs, no ACK
+  in DATA, no node assignment. HELLO flags bit 0 = polled peer: the client
+  only runs the link during DOS calls, so tdfsd must not PING it or drop its
+  sessions after 8 s of quiet. It claims node 0x0100 without ASSIGN, so
+  tdfsd keeps its link private (tdfsd PR 8, "Addressing"). If you move it to
+  version 2 or 3, follow tdfsd docs/link-protocol.md exactly and test
+  against tdfsd main.
+* **One tdfsd per Ethernet segment.** A client broadcasts HELLO until a
+  tdfsd answers, and a second tdfsd on the segment could take it over.
+  Each PC needs its own MAC: tdfsd keeps one link per MAC.
+* **Sub-directories** are TurboDOS/PC style: an empty file with f2 and t1
+  whose last-record byte count is the user number holding its files, with
+  "." and ".." entries. tdfsd keeps those in `.TPCDOT`/`.TPCDOTDOT` and the
+  `user.turbodos.lrbc` xattr.
+* **QEMU NE2000.** The isa8_eth packet driver uses word I/O on a 386 while
+  the card is in byte mode, which QEMU's `ne2k_isa` can't take. The rig uses
+  `ne2000q.com`, the same driver with its 186 check off (byte 0x199F = 0).
+* **FreeDOS** has no serial console: FreeCOM takes no input after
+  `CTTY AUX`. Use the screen (VNC, `tools/shot.sh`). TurboDOS/PC does not
+  run on FreeDOS at all; only TPCRDR does.
+* Not done yet: printing and record locks in TPCRDR (INT 2Fh 1125h/1126h,
+  110Ah; lock calls are accepted and ignored), and any real-hardware test.
+
+## Conventions
+
+* NASM syntax, 8-space indent, comments on the right. The header of each
+  .asm file says what it is and how to assemble it.
+* Commit messages: a subject line, then a short body on what changed and
+  why.
+* Update README.md (and DESIGN.md for design changes) when behaviour, the
+  DOS support table or the commands change.
+
+## Related repositories
+
+All in the TurboDOS GitHub organisation:
+
+| Repository | What it is |
+|---|---|
+| [tdfsd](https://github.com/TurboDOS/tdfsd) | Linux file server: node 0x0101, the link protocol, the 8086 drivers (CKTSER, CKTNE2, CKTVIO) and boot loaders |
+| [RomWBW](https://github.com/TurboDOS/RomWBW) | Z80 TurboDOS 1.43 drivers for RomWBW boards (M80), incl. CKTWBW (serial) and CKTW55 (W5500) to tdfsd |
+| [tpcnet](https://github.com/TurboDOS/tpcnet) | DOS clients of tdfsd over a packet driver: TPCRDR (INT 2Fh redirector) and TURBOPC.DRV |
+| [emu2-cpm86-TurboDOS](https://github.com/TurboDOS/emu2-cpm86-TurboDOS) | CP/M-86 emulator with TurboDOS T-functions; runs TASM, TLINK, PACKAGE, and Z80 tools (M80, GEN) under TZ80.CMD |
+| [TurboDOS86](https://github.com/TurboDOS/TurboDOS86) | TurboDOS 8086 1.43 OS module sources (.A), verified against the shipped .O files |
+
+How they depend on each other:
+
+* The link protocol lives in tdfsd `docs/link-protocol.md`. A change to it
+  goes into `src/link.c`, the three 8086 drivers, CKTWBW and CKTW55 in
+  RomWBW, and `src/link.inc` in tpcnet (which still speaks version 1).
+* All TurboDOS system builds (8086 sysgen, Z80 M80/GEN) run under emu2 from
+  emu2-cpm86-TurboDOS. Use a build from its default branch `local/cpm86`:
+  older emus lack fixes the builds need (C-152 parse leaves DX at the end of
+  the name, needed for GEN options under TZ80).
+* The TurboDOS distribution itself (.O, .REL, .CMD, .COM, STDSLAVE.PKG) is
+  not in any of these repositories and must not be committed: it is not ours
+  to publish.
+
+## The lab (John's machine)
+
+`~/src/turbodos-lab` on nexus2 runs everything together: one tdfsd, three
+8086 slaves in QEMU (serial, NE2000, virtio-net), three Z80 RomWBW masters
+in SIMH, an SC126 (Z180, W5500) in EmulatorKit, and MS-DOS and FreeDOS PCs
+with TPCRDR or TurboDOS/PC. Its README.md is the reference.
+
+* `./lab up` / `./lab down` start and stop it, `./lab test` checks that
+  every machine answers and sees the shared drive, `./lab status`,
+  `./lab restart NAME`, `./lab log NAME`, `./lab build x86|z80|sc126|rom|tools`.
+  Settings are in `lab.conf`; `./lab down; ./lab up` after a change.
+* Its `tdfsd/`, `RomWBW/` and `emu2-cpm86-TurboDOS/` are clones of these
+  repositories, and `./lab build` builds from them. tpcnet is in `~/src/tpcnet`.
+* The lab machine cannot push to GitHub. Work done there comes back as a
+  git bundle (plus a PR description) in the project files; a cloud session
+  fetches the bundle, pushes the branch and opens the PR. Don't expect
+  `git push` to work on nexus2.
+* Consoles are telnet ports 2301-2303 (8086), 2311-2313 (Z80), 2321
+  (SC126), 2331 (dos-1); fdos-1 is VNC only.
