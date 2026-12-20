@@ -26,7 +26,7 @@ TPCRDR exists: [FREEDOS.md](FREEDOS.md).
 | `build.sh` | assembles all three into `build/` (and copies them to `cdrive/`) |
 | `patches-tdfsd/` | the tdfsd changes DOS clients need, as patches (all in tdfsd main since PR 4 and PR 6) |
 | `run/` | QEMU test rig: MS-DOS 3.31 and FreeDOS 1.4 VMs, a private tdfsd, boot floppy builder |
-| `tools/` | `dosctl.py` (type keys, read the screen via the QEMU monitor), `shot.sh` (screenshot), `trace.py` (decode a tdfsd frame trace), `fat12.py` (put files on a floppy image) |
+| `tools/` | `dosctl.py` (type keys, read the screen via the QEMU monitor), `shot.sh` (screenshot), `trace.py` (decode a tdfsd frame trace), `fat12.py` (put files on a floppy image), `getpktdrv.sh` (fetch the PCI packet drivers) |
 | `DESIGN.md`, `FREEDOS.md` | design notes, FreeDOS assessment |
 
 Not in git (see `.gitignore`): DOS disk images, the TurboDOS/PC
@@ -157,12 +157,45 @@ tools/shot.sh out.png      # screenshot (FreeDOS text is not at B800:0)
 run/mkfloppy.sh OUT.img 5          # DOS 3.31 boot floppy with TurboDOS/PC
 RDR=1 run/mkfloppy.sh OUT.img 5    # ... with TPCRDR (the turbodos-lab dos-1 floppies)
 FD=1 run/mkfloppy.sh OUT.img 5     # FreeDOS 1.4 floppy with TPCRDR (turbodos-lab fdos-1)
+NIC=rtl8139 run/mkfloppy.sh OUT.img   # any of the above with a PCI card (below)
+DEV=rtl8139 run/pcinictest.sh OUT.img memdisk   # boot it like pxe01 does, test it
 ```
 
-`cdrive/` needs the TurboDOS/PC files and `ne2000q.com`: the isa8_eth
+`cdrive/` needs the TurboDOS/PC files and `ne2000q.com` (and, for
+`NIC=`, the drivers from `tools/getpktdrv.sh`): the isa8_eth
 NE2000.COM with its 186 check forced off (byte at file offset 0x199F = 0).
 On a 386 it uses `rep outsw` while the card is in byte mode, which QEMU's
 ne2k_isa can't take, so every send fails. Real 8-bit cards are fine.
+
+## PCI network cards (Proxmox VMs)
+
+`NIC=` makes `run/mkfloppy.sh` load a PCI card's packet driver instead
+of the NE2000. These floppies leave out `CTTY AUX`: a VM is used from its
+own screen (the Proxmox console).
+
+| NIC= | Card | Driver | QEMU / Proxmox model |
+|---|---|---|---|
+| `rtl8139` | Realtek RTL8139 | `RTSPKT 0x60` | `rtl8139`, in the Proxmox GUI as "Realtek RTL8139" |
+| `pcnet` | AMD PCnet | `PCNTPK INT=0x60` | `pcnet` (Proxmox: `qm set` only) |
+| `e1000` | Intel PRO/1000 82540-82547 | `E1000PKT 0x60` | real cards only, see below |
+
+`run/pcinictest.sh` boots a floppy with memdisk and the QEMU card named
+by `DEV`, against the turbodos-lab tdfsd (UDP 7011), types
+`DIR G:\README.TXT > J:\E1KTEST.TST` and checks the file arrived. All
+three floppy kinds (TurboDOS/PC, TPCRDR on DOS 3.31, FreeDOS) pass with
+`rtl8139` and with `pcnet`.
+
+E1000PKT does not work with QEMU's `e1000` (Proxmox's "Intel E1000"):
+it drives the card only through its I/O-port window (IOADDR/IODATA), and
+QEMU's e1000 has that BAR but ignores it (`e1000_io_read` returns 0), so
+the card reset never completes and the driver gives up with no message.
+It should work on a real 82540-82547 card; not tested.
+
+`tools/getpktdrv.sh` fetches the three drivers into `cdrive/` from the
+FreeDOS 1.3 repository (`net/e1000pkt.zip`, `net/crynwr.zip`, checked
+by SHA-256): E1000PKT is Intel's (GPL v2, sources in the zip), RTSPKT is
+Realtek's, PCNTPK is Crynwr's (GPL v1, sources in crynwr.zip). They are
+not kept in git.
 
 ## Tested
 

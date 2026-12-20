@@ -11,3 +11,4 @@ run/*.pcap
 run/*.bin
 run/trace.txt
 run/tdfsd
+run/*.ppm

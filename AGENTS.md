@@ -58,6 +58,11 @@ The rig's tdfsd is separate from the lab's (UDP 7110, not 7011), so tests
 here don't disturb the running lab. The lab's dos-1 and fdos-1 boot
 floppies come from `run/mkfloppy.sh` (`RDR=1` for TPCRDR, `FD=1` for
 FreeDOS); rebuild them after a change and copy them to the lab's `images/`.
+`NIC=rtl8139` (or `pcnet`, `e1000`) builds the PCI-card floppies that
+pxe01 serves to Proxmox VMs; `tools/getpktdrv.sh` fetches their drivers
+into `cdrive/`, and `run/pcinictest.sh` boots one with memdisk against
+the lab's tdfsd (UDP 7011, it writes and removes `drives/E/E1KTEST.TST`).
+QEMU's `e1000` can't run E1000PKT (no working I/O-port window).
 
 ## Rules and gotchas
 
