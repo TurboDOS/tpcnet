@@ -178,6 +178,7 @@ own screen (the Proxmox console).
 | `rtl8139` | Realtek RTL8139 | `RTSPKT 0x60` | `rtl8139`, in the Proxmox GUI as "Realtek RTL8139" |
 | `pcnet` | AMD PCnet | `PCNTPK INT=0x60` | `pcnet` (Proxmox: `qm set` only) |
 | `e1000` | Intel PRO/1000 82540-82547 | `E1000PKT 0x60` | real cards only, see below |
+| `undi` | any NIC with a PXE ROM | `UNDIPD 0x60` | any (e1000e, virtio, rtl8139 ...), PXE-booted only, see below |
 
 `run/pcinictest.sh` boots a floppy with memdisk and the QEMU card named
 by `DEV`, against the turbodos-lab tdfsd (UDP 7011), types
@@ -196,6 +197,46 @@ FreeDOS 1.3 repository (`net/e1000pkt.zip`, `net/crynwr.zip`, checked
 by SHA-256): E1000PKT is Intel's (GPL v2, sources in the zip), RTSPKT is
 Realtek's, PCNTPK is Crynwr's (GPL v1, sources in crynwr.zip). They are
 not kept in git.
+
+### Any PXE NIC: UNDIPD (`NIC=undi`)
+
+`NIC=undi FD=1 run/mkfloppy.sh images/fd14pxe.img` builds a FreeDOS
+floppy whose packet driver is UNDIPD 11.1 (Symantec, from shikadi.net's
+DOS network shims page; `tools/getpktdrv.sh` fetches it, checked by
+SHA-256). UNDIPD drives no hardware itself: it turns the PXE UNDI stack
+that the boot ROM (or iPXE) leaves in memory into a packet driver at
+INT 60h. So one floppy works with any card that can PXE boot, which is
+the way to run TPCRDR on an Intel E1000E (82574L, I217/I219), where
+E1000PKT has neither the PCI IDs nor MMIO support.
+
+The UNDI stack must still be there when DOS starts:
+
+* Boot it with memdisk's `keeppxe` option (`floppy raw keeppxe`).
+* iPXE unloads its PXE stack before it starts a kernel itself, so
+  `kernel memdisk ... keeppxe` straight from iPXE gives
+  "PXE UNDI not available". Chain `pxelinux.0` from iPXE instead
+  (iPXE stays resident as the UNDI provider), and let pxelinux boot
+  memdisk with `keeppxe`. pxe01 does this for the images listed in
+  proxmox-iac's `pxe_turbodos_keeppxe`. This is right for machines whose
+  boot ROM is iPXE itself (QEMU, Proxmox VMs).
+* On real hardware pxe01 first hands the ROM `undionly.kpxe`, an iPXE
+  that sits on the ROM's UNDI. Through it UNDIPD can send but receives
+  nothing ("tdfsd is not answering yet"): undionly only polls the ROM
+  after its own interrupt handler has run, and UNDIPD has taken that
+  interrupt. So real machines boot `pxelinux.0` straight from the ROM:
+  press F8 at pxe01's PXE prompt and pick "FreeDOS + TPCRDR over PXE UNDI
+  (any NIC)"; DOS then uses the ROM's own UNDI.
+* Booted from a local floppy or USB stick there is no UNDI, and
+  UNDIPD says so.
+
+Tested in QEMU 10 (2026-12-20): iPXE ROM -> pxelinux.0 (TFTP) ->
+memdisk keeppxe -> fd14pxe.img; UNDIPD reports PXE 2.1 and the NIC's
+MAC, TPCRDR finds tdfsd and maps F:-M:, `DIR F:` lists tdfsd's A:, with
+`e1000e`, `virtio-net-pci` and `rtl8139`. On a real PC with an Intel
+E1000E (Intel boot agent, F8 menu -> pxelinux.0 straight from the ROM)
+TPCRDR reaches the lab tdfsd over the LAN. `lpxelinux.0` (pxelinux over
+HTTP) hung after loading under QEMU's user-mode network, so pxe01 uses
+plain `pxelinux.0` over TFTP.
 
 ## Tested
 

@@ -8,6 +8,8 @@
 #     pcnet    AMD PCnet (PCNTPK)          Proxmox pcnet (qm set only)
 #     e1000    Intel PRO/1000 (E1000PKT)   real 82540-82547 cards only: QEMU's
 #              (and so Proxmox's) e1000 has no I/O ports, which E1000PKT needs
+#     undi     any NIC, through the PXE ROM's UNDI stack (UNDIPD): only when
+#              PXE-booted with memdisk keeppxe (e1000e, I219, virtio ...)
 #   These have no CTTY AUX: the PC uses its own screen (a VM's console),
 #   and IRQ is not used (PCI).
 # FreeDOS has no serial console (FreeCOM ignores CTTY AUX input): use its screen.
@@ -24,6 +26,7 @@ case $NIC in
 e1000)   PKTF=cdrive/e1000pkt.com; PKT='E1000PKT 0x60' ;;
 rtl8139) PKTF=cdrive/rtspkt.com; PKT='RTSPKT 0x60' ;;
 pcnet)   PKTF=cdrive/pcntpk.com; PKT='PCNTPK INT=0x60' ;;
+undi)    PKTF=cdrive/undipd.com; PKT='UNDIPD 0x60' ;;
 '')
     PKTF=cdrive/ne2000q.com; PKT="NE2000Q 0x60 $IRQ 0x300"; CTTY='CTTY AUX\r\n' ;;
 *)  echo "NIC=$NIC: unknown" >&2; exit 1 ;;
