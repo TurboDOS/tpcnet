@@ -72,6 +72,9 @@ RQ_C33  equ     2168h           ; read random (CH+1 records)
 RQ_C34  equ     2238h           ; write random
 RQ_T0   equ     8002h           ; end of session
 RQ_T19  equ     9300h           ; disk information
+RQ_T41  equ     0A958h          ; user function (FCB pad + record in & out)
+RQ_T41_NR equ   0A910h          ; user function (record in only)
+RQ_T41_0 equ    0A900h          ; user function (no record)
 RQ_T44  equ     0AC28h          ; open (BL=1: CR = byte count, FF: length)
 RQ_T45  equ     0AD28h          ; make
 RQ_T48  equ     0B018h          ; set the byte length from the record
@@ -83,9 +86,9 @@ start:  jmp     install
         db      'TPCRDR'        ; 0103 signature
         db      1               ; 0109 header version
 cfg_int db      0               ; 010A packet driver INT (0 = search 60h-80h)
-cfg_ver db      LKVER           ; 010B link protocol version
+cfg_ver db      3               ; 010B link protocol version (3 = node routing)
 cfg_srv db      0,0,0,0,0,0     ; 010C tdfsd MAC (0 = learn it)
-cfg_flg db      1               ; 0112 HELLO flags: polled peer
+cfg_flg db      3               ; 0112 HELLO flags: polled peer + ask for node
 my_node dw      0100h           ; 0113 our network address
 srv_node dw     0101h           ; 0115 tdfsd's network address
 root_usr db     0               ; 0117 user number of the root directory
@@ -194,6 +197,9 @@ ours:   mov     [cs:r_ax],ax
         mov     word [r_ax],0
         xor     bh,bh
         shl     bx,1
+        push    bx
+        call    chkfat
+        pop     bx
         call    [optab+bx]
         mov     byte [busy],0
 .out:   cli
@@ -292,10 +298,41 @@ op_ffirst:
         call    sdaes
         mov     al,[es:bx]
         mov     [sattr],al
+        cmp     byte [fatfcn],0
+        jne     .fatf
         cmp     al,08h          ; volume label only: there is none
         jne     .f
         mov     word [errw],12h
         ret
+.fatf:  mov     si,path
+        mov     di,[lastbs]
+        call    resolve
+        jc      .r
+        mov     si,[nameptr]
+        mov     di,fname
+        call    mkname
+        mov     bx,0Ch
+        call    sdaes
+        les     di,[es:bx]
+        mov     [sdbp],di
+        mov     [sdbp+2],es
+        mov     al,[drv]
+        or      al,80h
+        stosb
+        mov     si,fname
+        mov     cx,11
+        rep     movsb
+        mov     al,[sattr]
+        stosb
+        xor     ax,ax
+        stosw                   ; idx = 0
+        dec     ax
+        stosw                   ; dir_cl = FFFFh (use current WCWD)
+        inc     ax
+        stosw                   ; srchid
+        stosw
+        mov     byte [smode],1
+        jmp     fatfind
 .f:     mov     si,path
         mov     di,[lastbs]
         call    resolve
@@ -348,6 +385,8 @@ op_fnext:
         mov     [sattr],al
         mov     [suser],ah
         mov     byte [smode],0
+        cmp     byte [fatfcn],0
+        jne     fatfind
         les     di,[sdbp]
         mov     ax,[es:di+11h]
         cmp     ax,[live]
@@ -412,6 +451,54 @@ search: les     di,[sdbp]
         jne     .r
         mov     word [errw],2
         ret
+
+fatfind:
+        les     di,[sdbp]
+        mov     ax,[es:di+0Dh]
+        mov     [reqbuf+M_REC],ax
+        mov     ax,[es:di+0Fh]
+        mov     [reqbuf+M_REC+22],ax
+        mov     al,[sattr]
+        mov     [reqbuf+M_REC+2],al
+        push    cs
+        pop     es
+        mov     si,fname
+        mov     di,reqbuf+M_REC+3
+        mov     cx,11
+        rep     movsb
+        mov     al,5
+        xor     dx,dx
+        xor     ch,ch
+        mov     ah,50h          ; FCD_RQREC | FCD_RPREC
+        call    t41fat
+        jc      .ffr
+        or      al,al
+        jnz     search.none
+        les     di,[sdbp]
+        mov     ax,[rplbuf+M_REC]
+        mov     [es:di+0Dh],ax
+        mov     ax,[rplbuf+M_REC+22]
+        mov     [es:di+0Fh],ax
+        mov     bx,[o_found]
+        call    sdaes
+        mov     di,bx
+        mov     si,rplbuf+M_REC+2
+        mov     cx,12           ; 11B name + 1B attr
+        rep     movsb
+        xor     ax,ax
+        mov     cx,5
+        rep     stosw
+        mov     ax,[rplbuf+M_REC+14]
+        stosw                   ; ftime
+        mov     ax,[rplbuf+M_REC+16]
+        stosw                   ; fdate
+        xor     ax,ax
+        stosw                   ; cluster
+        mov     ax,[rplbuf+M_REC+18]
+        stosw                   ; size lo
+        mov     ax,[rplbuf+M_REC+20]
+        stosw                   ; size hi
+.ffr:   ret
 
 ; Write a DOS directory entry at ES:DI for the TurboDOS entry at [entp]
 ; (name at SI), attributes [eattr].
@@ -754,6 +841,7 @@ sftslot:
 ; Start a request on the open file in slot BX.
 fcbreq: push    cs
         pop     es
+        call    setdid
         mov     di,reqbuf+M_AL
         mov     cx,M_FCB-M_AL
         xor     al,al
@@ -1079,7 +1167,7 @@ oldrec: push    cs
         call    rpc
         jc      .r
         or      al,al
-        jnz     .none
+        jnz     search.none
         mov     si,rplbuf+M_REC
         mov     di,wbuf
         mov     cx,64
@@ -1134,7 +1222,38 @@ op_getattr:
         ret
 .f:     call    nowild2
         jc      .r
-        mov     al,[ouser]
+        cmp     byte [fatfcn],0
+        je      .cpm
+        push    cs
+        pop     es
+        mov     si,fname
+        mov     di,reqbuf+M_REC
+        mov     cx,11
+        rep     movsb
+        mov     al,6
+        xor     dx,dx
+        xor     ch,ch
+        mov     ah,50h
+        call    t41fat
+        jc      .r
+        or      al,al
+        jz      .fok
+        mov     word [errw],2
+        ret
+.fok:   mov     al,[rplbuf+M_REC+13]
+        xor     ah,ah
+        mov     [r_ax],ax
+        mov     ax,[rplbuf+M_REC+14]
+        mov     [r_cx],ax
+        mov     ax,[rplbuf+M_REC+16]
+        mov     [r_dx],ax
+        mov     ax,[rplbuf+M_REC+18]
+        mov     [r_di],ax
+        mov     ax,[rplbuf+M_REC+20]
+        mov     [r_bx],ax
+        mov     word [errw],0
+        ret
+.cpm:   mov     al,[ouser]
         mov     bl,0FFh
         xor     ch,ch
         call    t44
@@ -1163,7 +1282,30 @@ op_setattr:
         jc      .r
         call    nowild2
         jc      .r
-        mov     al,[ouser]
+        cmp     byte [fatfcn],0
+        je      .cpm
+        push    cs
+        pop     es
+        mov     si,fname
+        mov     di,reqbuf+M_REC
+        mov     cx,11
+        rep     movsb
+        mov     al,[stkw]
+        stosb
+        mov     al,6
+        mov     dh,1
+        xor     ch,ch
+        mov     ah,10h
+        call    t41fat
+        jc      .r
+        or      al,al
+        jz      .r
+        mov     word [errw],5
+        cmp     al,2
+        jne     .r
+        mov     word [errw],2
+        ret
+.cpm:   mov     al,[ouser]
         mov     bl,0FFh
         xor     ch,ch
         call    t44
@@ -1243,7 +1385,59 @@ exists: mov     al,[ouser]
         ret
 
 op_rename:
-        call    pathname
+        cmp     byte [fatfcn],0
+        je      .cpm
+        call    getfn1
+        mov     al,[path]
+        and     al,0DFh
+        sub     al,'A'
+        cmp     al,[drv]
+        jne     .diff
+        push    cs
+        pop     es
+        mov     si,path+2
+        mov     di,reqbuf+M_REC
+        mov     cx,63
+.cp1:   lodsb
+        stosb
+        or      al,al
+        jz      .p2
+        loop    .cp1
+        mov     byte [es:di],0
+.p2:    mov     bx,[o_fn2]
+        mov     di,path
+        call    getstr
+        mov     al,[path]
+        and     al,0DFh
+        sub     al,'A'
+        cmp     al,[drv]
+        jne     .diff
+        push    cs
+        pop     es
+        mov     si,path+2
+        mov     di,reqbuf+M_REC+64
+        mov     cx,63
+.cp2:   lodsb
+        stosb
+        or      al,al
+        jz      .go
+        loop    .cp2
+        mov     byte [es:di],0
+.go:    mov     al,7
+        xor     dx,dx
+        xor     ch,ch
+        mov     ah,10h
+        call    t41fat
+        jc      .r
+        call    nocache
+        or      al,al
+        jz      .r
+        xor     ah,ah
+        mov     [errw],ax
+        ret
+.diff:  mov     word [errw],11h
+        ret
+.cpm:   call    pathname
         jc      .r
         call    nowild2
         jc      .r
@@ -1311,7 +1505,32 @@ op_rename:
 ; MKDIR, RMDIR (as TurboDOS/PC does them)
 
 op_mkdir:
-        call    pathname
+        cmp     byte [fatfcn],0
+        je      .cpm
+        call    getfn1
+        push    cs
+        pop     es
+        mov     si,path+2
+        mov     di,reqbuf+M_REC
+        mov     cx,127
+.cp:    lodsb
+        stosb
+        or      al,al
+        jz      .go
+        loop    .cp
+        mov     byte [es:di],0
+.go:    mov     al,3
+        xor     dx,dx
+        xor     ch,ch
+        mov     ah,10h
+        call    t41fat
+        jc      .r
+        or      al,al
+        jz      .r
+        xor     ah,ah
+        mov     [errw],ax
+        ret
+.cpm:   call    pathname
         jc      .r
         call    nowild
         jc      .r
@@ -1419,7 +1638,46 @@ mkent:  mov     [mku],al
         ret
 
 op_rmdir:
-        call    pathname
+        cmp     byte [fatfcn],0
+        je      .cpm
+        call    getfn1
+        mov     bx,[o_cds]
+        call    sdaes
+        les     di,[es:bx]
+        mov     si,path
+.fcmp:  lodsb
+        mov     ah,[es:di]
+        inc     di
+        cmp     al,ah
+        jne     .fgo
+        or      al,al
+        jnz     .fcmp
+        mov     word [errw],10h
+        ret
+.fgo:   push    cs
+        pop     es
+        mov     si,path+2
+        mov     di,reqbuf+M_REC
+        mov     cx,127
+.fcp:   lodsb
+        stosb
+        or      al,al
+        jz      .fgo2
+        loop    .fcp
+        mov     byte [es:di],0
+.fgo2:  mov     al,4
+        xor     dx,dx
+        xor     ch,ch
+        mov     ah,10h
+        call    t41fat
+        jc      .r
+        call    nocache
+        or      al,al
+        jz      .r
+        xor     ah,ah
+        mov     [errw],ax
+        ret
+.cpm:   call    pathname
         jc      .r
         call    nowild
         jc      .r
@@ -1625,7 +1883,38 @@ resolve:
         mov     al,[cuser]
         clc
         ret
-.walk:  mov     [rs_beg],si
+.walk:  cmp     byte [fatfcn],0
+        je      .cpmwalk
+        mov     [rs_beg],si
+        mov     [rs_end],di
+        push    cs
+        pop     es
+        mov     cx,di
+        sub     cx,si
+        cmp     cx,2
+        ja      .fsub
+        mov     word [reqbuf+M_REC],005Ch       ; "\"
+        jmp     short .fgo
+.fsub:  add     si,2
+        sub     cx,2
+        cmp     cx,127
+        jbe     .fcpy
+        mov     cx,127
+.fcpy:  mov     di,reqbuf+M_REC
+        rep     movsb
+        mov     byte [es:di],0
+.fgo:   xor     al,al           ; BL=0 CHDIR
+        xor     dx,dx
+        xor     ch,ch
+        mov     ah,10h
+        call    t41fat
+        jc      .r
+        or      al,al
+        jnz     .nf
+        mov     byte [cur_u],0
+        jmp     .done
+.cpmwalk:
+        mov     [rs_beg],si
         mov     [rs_end],di
         mov     al,[root_usr]
         mov     [cur_u],al
@@ -1774,10 +2063,27 @@ shr7:   mov     cx,7
 ; ---------------------------------------------------------------------------
 ; Messages
 
+; Set reqbuf+M_DID from drvnod[drv] (or srv_node if 0), and M_SID/M_OID from my_node.
+setdid: push    bx
+        mov     ax,[my_node]
+        mov     [reqbuf+M_SID],ax
+        mov     [reqbuf+M_OID],ax
+        mov     bl,[drv]
+        xor     bh,bh
+        shl     bx,1
+        mov     ax,[drvnod+bx]
+        or      ax,ax
+        jnz     .s
+        mov     ax,[srv_node]
+.s:     mov     [reqbuf+M_DID],ax
+        pop     bx
+        ret
+
 ; Start a request: clear the body, FCB = drive and fname, user AL.
 newreq: push    cs
         pop     es
         push    ax
+        call    setdid
         mov     di,reqbuf+M_AL
         mov     cx,M_REC-M_AL
         xor     al,al
@@ -1794,6 +2100,81 @@ newreq: push    cs
         rep     movsb
         mov     byte [reqbuf+M_FCB+36],0B8h
         ret
+
+; Check if current [drv] is a native FAT drive; sets [fatfcn] (0=CP/M, >0=T41 base).
+chkfat: mov     bl,[drv]
+        xor     bh,bh
+        mov     al,[drvfat+bx]
+        cmp     al,0FFh
+        je      .probe
+        mov     [fatfcn],al
+        ret
+.probe: mov     byte [fatfcn],0
+        cmp     byte [hellook],0
+        je      .r
+        push    cs
+        pop     es
+        call    setdid
+        mov     di,reqbuf+M_AL
+        mov     cx,M_REC-M_AL
+        xor     al,al
+        rep     stosb
+        mov     byte [reqbuf+M_USR],0E0h
+        mov     si,mod_fat
+        mov     di,reqbuf+M_REC
+        mov     cx,8
+        rep     movsb
+        mov     ax,RQ_T41
+        call    rpc
+        jc      .rst
+        or      al,al
+        jz      .no
+        mov     [fatfcn],al
+        mov     al,2            ; BL+2: probe drive
+        xor     dx,dx
+        xor     ch,ch
+        xor     ah,ah
+        call    t41fat
+        jc      .rst
+        or      al,al
+        jnz     .no
+        mov     al,[fatfcn]
+        jmp     short .save
+.no:    xor     al,al
+.save:  mov     bl,[drv]
+        xor     bh,bh
+        mov     [drvfat+bx],al
+        mov     [fatfcn],al
+        mov     word [errw],0
+        ret
+.rst:   mov     word [errw],0
+.r:     ret
+
+; T41 FATDIR call: AL=subfn offset, DH=dh, CH=ch, AH=FCD. Returns AL=reply AL.
+t41fat: push    ax
+        push    dx
+        push    cx
+        push    cs
+        pop     es
+        call    setdid
+        mov     di,reqbuf+M_AL
+        mov     cx,M_FCB-M_AL
+        xor     al,al
+        rep     stosb
+        mov     byte [reqbuf+M_USR],0E0h
+        pop     cx
+        pop     dx
+        pop     bx              ; BL=subfn, BH=FCD
+        or      bh,08h          ; always include FCB pad so RECPTR = M_REC
+        add     bl,[fatfcn]
+        mov     [reqbuf+M_BL],bl
+        mov     al,[tdrv]
+        mov     [reqbuf+M_DL],al
+        mov     [reqbuf+M_DH],dh
+        mov     [reqbuf+M_CH],ch
+        mov     al,bh
+        mov     ah,0A9h         ; T-41
+        jmp     rpc
 
 ; T44 open fname in user AL; BL = what CR returns, CH = sharing.
 t44:    push    bx
@@ -1897,6 +2278,10 @@ sda:
 sda_off dw      0
 sda_seg dw      0
 drvmap  times 26 db 0FFh        ; DOS drive -> tdfsd drive (FF = not ours)
+drvnod  times 26 dw 0           ; DOS drive -> server node (0 = srv_node)
+drvfat  times 26 db 0FFh        ; DOS drive -> FATDIR T41 base (FF=unknown, 0=CP/M)
+fatfcn  db      0
+mod_fat db      'FATDIR  '
 busy    db      0
 drv     db      0
 tdrv    db      0
@@ -2045,14 +2430,27 @@ install:
 .exit:  mov     ax,4C01h
         int     21h
 
-; Command line: X:=Y pairs. None = F:=A ... M:=H.
+; Command line: [/N:HHHH] X:=[HHHH:]Y pairs. None = F:=A ... M:=H.
 args:   mov     si,81h
 .n:     lodsb
         cmp     al,13
         je      .end
         cmp     al,' '
         jbe     .n
+        cmp     al,'/'
+        jne     .drv
+        lodsb
         call    upper
+        cmp     al,'N'
+        jne     .bad
+        lodsb
+        cmp     al,':'
+        jne     .bad
+        call    gethex
+        jc      .bad
+        mov     [srv_node],dx
+        jmp     .n
+.drv:   call    upper
         sub     al,'A'
         cmp     al,26
         jae     .bad
@@ -2064,8 +2462,23 @@ args:   mov     si,81h
         lodsb
         cmp     al,'='
         jne     .bad
+        ; Check if HHHH:Y or Y
+        push    si
+        call    gethex
+        jc      .nohex
+        cmp     byte [si],':'
+        jne     .nohex
+        inc     si
+        add     sp,2
+        push    bx
+        shl     bx,1
+        mov     [drvnod+bx],dx
+        pop     bx
         lodsb
-        call    upper
+        jmp     short .ydrv
+.nohex: pop     si
+        lodsb
+.ydrv:  call    upper
         sub     al,'A'
         cmp     al,16
         jae     .bad
@@ -2087,6 +2500,38 @@ args:   mov     si,81h
 .ok:    clc
         ret
 .bad:   stc
+        ret
+
+; Parse 1-4 hex digits at DS:SI -> DX, CF=1 if none.
+gethex: xor     dx,dx
+        xor     cx,cx
+.l:     mov     al,[si]
+        call    upper
+        cmp     al,'0'
+        jb      .done
+        cmp     al,'9'
+        jbe     .dig
+        cmp     al,'A'
+        jb      .done
+        cmp     al,'F'
+        ja      .done
+        sub     al,'A'-10
+        jmp     short .add
+.dig:   sub     al,'0'
+.add:   shl     dx,1
+        shl     dx,1
+        shl     dx,1
+        shl     dx,1
+        or      dl,al
+        inc     si
+        inc     cx
+        cmp     cx,4
+        jb      .l
+.done:  or      cx,cx
+        jz      .err
+        clc
+        ret
+.err:   stc
         ret
 
 upper:  cmp     al,'a'
