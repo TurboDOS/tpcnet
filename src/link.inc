@@ -309,14 +309,36 @@ frame:  ; for us only (unicast to our MAC)
         mov     [srvboot],ax
         mov     [srvboot+2],dx
         mov     byte [srvboot+4],1
-.same:  mov     byte [hellook],1
+.same:  cmp     cx,10
+        jb      .nonod
+        mov     ax,[si+8]
+        or      ax,ax
+        jz      .nonod
+        mov     [my_node],ax
+.nonod: mov     byte [hellook],1
         pop     ax
         or      ah,ah
         jnz     .ret
         mov     ah,1
         jmp     sendhello
 
-.data:  and     ah,1
+.data:  test    ah,80h          ; piggybacked ACK?
+        jz      .nopig
+        push    ax
+        push    cx
+        mov     al,ah
+        mov     cl,6
+        shr     al,cl
+        and     al,1
+        cmp     byte [waitack],0
+        je      .p2
+        cmp     al,[txseq]
+        jne     .p2
+        mov     byte [waitack],0
+        xor     byte [txseq],1
+.p2:    pop     cx
+        pop     ax
+.nopig: and     ah,1
 %ifdef LKSTATS
         inc     word [st_data]
         cmp     ah,[lastrx]

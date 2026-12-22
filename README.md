@@ -73,16 +73,24 @@ Any 8086 or later CPU.
 ```
 CONFIG.SYS:    LASTDRIVE=Z  (FreeDOS: FDCONFIG.SYS, already there by default)
 NE2000 0x60 5 0x300     (packet driver: INT 60h, IRQ, I/O base)
-TPCRDR                  (F:=A G:=B ... M:=H)
+TPCRDR                  (F:=A G:=B ... M:=H on default server node)
 TPCRDR H:=A Q:=C        (or choose: DOS drive = tdfsd drive)
+TPCRDR /N:0101 F:=A O:=0120:O P:=0120:P   (per-drive server node in hex)
 ```
 
-It finds the packet driver, says HELLO to tdfsd (it waits 3 s for an
-answer; it also works if tdfsd comes up later), marks the drive letters as
-network drives in the CDS and stays resident (about 11.5 KB). Letters past
-LASTDRIVE or already used are skipped with a message. The PC is network
-address 0x0100 and tdfsd 0x0101; those, the packet driver INT and a fixed
-tdfsd MAC are in the header at offset 103h ("TPCRDR"), see `src/tpcrdr.asm`.
+It finds the packet driver, says HELLO to tdfsd using protocol v3 (so tdfsd
+assigns it a node ID and routes messages to other nodes when `route = allow`),
+marks the drive letters as network drives in the CDS and stays resident
+(about 12 KB). Letters past LASTDRIVE or already used are skipped with a
+message. `/N:HHHH` sets the default server node (default `0101`), and
+`X:=[HHHH:]Y` overrides the target node per drive (e.g. `O:=0120:O` to reach
+`OSMASTRS` FAT drives via `tdfsd`).
+
+On first access to a drive, TPCRDR probes T-function 41 module `"FATDIR  "`
+(`BL=2`): if the remote server reports a local FAT12/FAT16 drive (such as
+`OSMASTRS` `O:`/`P:`), TPCRDR uses native FAT path operations (`T-41 BL=0..7`)
+with byte-exact lengths (`TPCSUP` `T-44..T-49`); otherwise it uses the CP/M
+user-area subdirectory protocol.
 
 What it does with each DOS call:
 
@@ -245,6 +253,12 @@ TPCRDR, MS-DOS 3.31 and FreeDOS 1.4 in QEMU: DIR, TYPE, COPY both ways
 (refuses a non-empty directory), nested sub-directories, REN, DEL
 (refuses read-only files), ATTRIB +R/-R, GW-BASIC run from a remote drive
 with SAVE and LOAD there, and tdfsd restarts under a loaded TPCRDR.
+
+TPCRDR + `OSMASTRS` native FAT12/FAT16 drives (`O:=0120:O`, `P:=0120:P`)
+via `tdfsd` (`route = allow`) in QEMU (MS-DOS 3.31): `DIR O:` and `DIR P:`
+(exact byte sizes, `<DIR>` entries), `MD`, `COPY` in/out, `DIR` in
+subdirectories, `TYPE`, `ATTRIB +R/-R`, cross-directory `INT 21h AH=56h`
+rename, `DEL`, `RD`, alongside CP/M `F:=A`.
 
 TurboDOS/PC, MS-DOS 3.31 in QEMU: DIR, TYPE, COPY in all directions
 (local/remote, remote/remote, into remote directories, 80 KB binary

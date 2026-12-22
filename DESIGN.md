@@ -102,3 +102,21 @@ The link code (`src/link.inc`) is shared with TPCPKT. One fix came from
 TPCRDR's testing: when the 4-message receive queue is full, the frames now
 stay in the packet ring instead of being dropped; before, about 8% of
 frames in long reads were lost and cost a 500 ms resend each.
+
+### Protocol v3 node routing and native FAT drives (2026-12-20)
+
+To reach `OSMASTRS` FAT12/FAT16 drives (`O:`/`P:`) directly without
+`TURBOPC2`/`TURBOPC3`:
+
+* `TPCRDR` speaks link protocol version 3 (`LK_HF_POLLED | LK_HF_ASSIGN`,
+  with `LK_PIGGY` ACK handling in `link.inc`) so `tdfsd` assigns a node ID
+  and routes messages when `route = allow`.
+* `drvnod[drv]` stores a per-drive destination node (`X:=[HHHH:]Y`, default
+  `/N:HHHH` or `0101`).
+* `chkfat` lazily probes `T-41` module `"FATDIR  "` (`BL=2`) per drive:
+  * **FAT drives**: `resolve` (`BL=0`), `op_mkdir` (`BL=3`), `op_rmdir`
+    (`BL=4`), `op_ffirst`/`op_fnext` (`BL=5`, preserving search `dir_cl`
+    in the DOS search block `+0Fh`), `op_getattr`/`op_setattr` (`BL=6`),
+    and cross-directory `op_rename` (`BL=7`), with `TPCSUP` (`T-44..T-49`)
+    handling byte-exact lengths.
+  * **CP/M / tdfsd drives**: existing user-area `.TPCDOT` / `C17..C34` path.
