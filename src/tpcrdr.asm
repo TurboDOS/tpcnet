@@ -2430,7 +2430,7 @@ install:
 .exit:  mov     ax,4C01h
         int     21h
 
-; Command line: [/N:HHHH] X:=[HHHH:]Y pairs. None = F:=A ... M:=H.
+; Command line: [/N:HHHH] X:=[HHHH:]Y[:] pairs. None = F:=A ... M:=H.
 args:   mov     si,81h
 .n:     lodsb
         cmp     al,13
@@ -2468,6 +2468,8 @@ args:   mov     si,81h
         jc      .nohex
         cmp     byte [si],':'
         jne     .nohex
+        cmp     byte [si+1],' ' ; "A:" and nothing more is a drive letter
+        jbe     .nohex          ; that happens to be a hex digit
         inc     si
         add     sp,2
         push    bx
