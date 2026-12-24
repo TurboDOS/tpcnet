@@ -51,6 +51,11 @@ it resident).
    * HELLO with a new boot id resets the sequence state. Send to broadcast
      until tdfsd answers, then to its MAC.
    * Timers from the BIOS tick (0040:006C, 55 ms).
+   * TURBOPRN calls TURBOPC2, and so the driver, from INT 1Ch, while the
+     BIOS still has IRQ 0 in service. The driver ends IRQ 0 first, or the
+     tick and the network card's interrupt would stay blocked (`endtim`).
+     TURBOPC2 refuses a call while another is running, so the driver is
+     never entered twice.
 4. **Parameter block**: PC = 0x0100, server = 0x0101 (tdfsd defaults);
    local drives = auto, remote drives mapped to tdfsd drives, one printer and
    one queue on tdfsd. These sit at a fixed, documented place so a small

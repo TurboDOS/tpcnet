@@ -265,8 +265,14 @@ TurboDOS/PC, MS-DOS 3.31 in QEMU: DIR, TYPE, COPY in all directions
 byte-identical), MD, CD, RD, sub-directories, DEL, and running programs
 (PRINT.COM, GW-BASIC) from remote drives.
 
+TurboDOS/PC printing with TURBOPRN, the same rig: direct (`PRINT
+PRINTER=A`) and spooled (`PRINT DRIVE=F QUEUE=A`), also mixed with remote
+DIR and COPY. A direct job stays open (`.prn.part` in tdfsd's spool
+directory) until a program ends; TYPE and COPY don't end it, PRINT does. If tdfsd is down when TURBOPRN
+flushes its buffer, that text is lost, but the PC goes on.
+
 Not yet: printing and record locks in TPCRDR (INT 2Fh 1125h/1126h, 110Ah);
-TurboDOS/PC remote printing (TURBOPRN, spooling) and locking with SHARE;
+TurboDOS/PC locking with SHARE;
 a real PC on real Ethernet; link protocol version 2 (ACK carried in DATA:
 half the frames per request).
 
