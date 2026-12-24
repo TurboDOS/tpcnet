@@ -79,6 +79,7 @@ do_rcv: push    bx
         mov     [cs:uoff],dx
         push    cs
         pop     ds
+        call    endtim
         call    receive
         jmp     short leave
 
@@ -94,6 +95,7 @@ do_snd: push    bx
         mov     [cs:uoff],dx
         push    cs
         pop     ds
+        call    endtim
         call    send
 leave:  pop     es
         pop     ds
@@ -104,6 +106,27 @@ leave:  pop     es
         pop     cx
         pop     bx
         retf
+
+; TURBOPRN flushes the print buffer from INT 1Ch. The BIOS calls that inside
+; its timer interrupt, before the EOI, so IRQ 0 is still in service: the
+; controller holds back every later tick and the network card's interrupt.
+; Our waits would then never see a frame nor time out. End IRQ 0 here; the
+; EOI that the BIOS sends afterwards finds nothing in service.
+endtim: pushf
+        cli
+        mov     al,0Bh          ; OCW3: read the in-service register
+        out     20h,al
+        jmp     short $+2
+        in      al,20h
+        mov     ah,al
+        mov     al,0Ah          ; back to the request register
+        out     20h,al
+        test    ah,1
+        jz      .x
+        mov     al,60h          ; specific EOI for IRQ 0
+        out     20h,al
+.x:     popf
+        ret
 
 ; ---------------------------------------------------------------------------
 ; Network parameter block (Guide chapter 4). Patch it in the file (no tool yet).
