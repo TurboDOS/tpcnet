@@ -20,11 +20,13 @@ int21:  cmp     ax,0FF00h
         mov     al,1
         xchg    al,[cs:busy]
         or      al,al
-        pop     ax
         jnz     .busy
+        pop     ax
         mov     word [cs:body],ffmain
         jmp     enter
-.busy:  mov     ax,0FFh         ; TURBOPRN then tries again later
+.busy:  mov     [cs:busy],al    ; still 1 or 2: see .term
+        pop     ax
+        mov     ax,0FFh         ; TURBOPRN then tries again later
         iret
 
 ; number (80h = T-function), message format code, routine
@@ -115,7 +117,10 @@ fftab:  db      5,0
         db      7Fh
 
 ; The body of an INT 21h call: registers in r_*, our stack, DS = ES = CS.
-ffmain: call    endtim
+ffmain:
+%ifndef CKTSMP
+        call    endtim
+%endif
         mov     al,[r_cx]
         test    al,80h
         jnz     .none
@@ -393,6 +398,7 @@ ffreq:  push    cs
         clc
 .r:     ret
 
+%ifndef CKTSMP                  ; no ports there, and no EOI
 ; TURBOPRN flushes the print buffer from INT 1Ch. The BIOS calls that inside
 ; its timer interrupt, before the EOI, so IRQ 0 is still in service: the
 ; controller holds back every later tick and the network card's interrupt.
@@ -413,6 +419,7 @@ endtim: pushf
         out     20h,al
 .x:     popf
         ret
+%endif
 
 ; ---------------------------------------------------------------------------
 ; Printing. [pmode] 0 = direct to printer [passgn], 1 = spooled to a file on
