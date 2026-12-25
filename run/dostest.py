@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Test TPCRDR and TURBOPC.DRV on emulated DOS PCs against a private tdfsd.
+
+  run/dostest.py [-k] TEST ...      TEST = loss, prompt (-k keeps the work directory)
+
+Needs qemu-system-i386, nasm and:
+  TDFSD   the tdfsd program            (default tdfsd/tdfsd)
+  IMAGES  directory with the floppies  (default images/): dos331rdr.img and
+          dos331.img as run/mkfloppy.sh makes them, fd14.img for FreeDOS.
+          They are copied, never changed.
+The programs under test are assembled from src/ and replace those on the
+floppies. Everything runs in a temporary directory; the lab is not touched.
+"""
+import os, re, shutil, socket, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOP = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(TOP, 'tools'))
+from fat12 import Fat12
+from dosctl import KEYS
+
+IMAGES = os.environ.get('IMAGES', os.path.join(TOP, 'images'))
+TDFSD = os.path.abspath(os.environ.get('TDFSD', os.path.join(TOP, 'tdfsd', 'tdfsd')))
+PORT = 7300 + os.getpid() % 500 * 4
+# programs the tests don't use, to make room on the floppy
+SPARE = ('LINK.EXE GWBASIC.EXE EGA.CPI FDISK.COM KEYBOARD.SYS RESTORE.COM BACKUP.COM DATACOPY.EXE '
+         'PRINT.COM PRINTER.SYS COUNTRY.SYS 4201.CPI').split()
+fails = []
+KIDS = []
+
+
+def spawn(cmd, log):
+    KIDS.append(subprocess.Popen(cmd, stdout=open(log, 'w'), stderr=subprocess.STDOUT))
+    return KIDS[-1]
+
+
+def check(what, ok, show=''):
+    print(('ok    ' if ok else 'FAIL  ') + what, flush=True)
+    if not ok:
+        fails.append(what)
+        if show:
+            print('      | ' + show.replace('\n', '\n      | '), flush=True)
+
+
+class Server:
+    def __init__(self, d):
+        self.d, self.p, self.n = d, None, 0
+        for s in ('A', 'B', 'spool', 'sys'):
+            os.mkdir(os.path.join(d, s))
+        with open(d + '/tdfsd.conf', 'w') as f:
+            f.write(f'listen = none\nnode = 0x0101\nsysdir = {d}/sys\ndrive A = {d}/A\ndrive B = {d}/B\n'
+                    f'spooldir = {d}/spool\nether = udp:127.0.0.1:{PORT}\n')
+        self.start()
+
+    def start(self):
+        self.n += 1
+        self.p = spawn([TDFSD, '-c', self.d + '/tdfsd.conf', '-v', '-t', f'{self.d}/trace{self.n}.txt'],
+                       f'{self.d}/tdfsd{self.n}.log')
+
+    def stop(self):
+        self.p.terminate()
+        self.p.wait()
+
+
+class PC:
+    """kind: rdr = DOS 3.31 with TPCRDR, pc = TurboDOS/PC, fd = FreeDOS with TPCRDR"""
+    count = 0
+
+    def __init__(self, d, kind, files=(), load=()):
+        PC.count += 1
+        self.kind, n = kind, PC.count
+        self.dir = f'{d}/{kind}{n}'
+        os.mkdir(self.dir)
+        self.img = self.dir + '/a.img'
+        shutil.copyfile(f"{IMAGES}/{dict(rdr='dos331rdr', pc='dos331', fd='fd14')[kind]}.img", self.img)
+        f = Fat12(self.img)
+        for s in SPARE:
+            f.delete(s)
+        for s in ('TPCRDR.COM', 'TURBOPC.DRV', 'TPCNAME.COM'):
+            if f.find(s):
+                f.put(open(f'{d}/build/{s}', 'rb').read(), s)
+        for path in files:
+            f.put(open(path, 'rb').read(), os.path.basename(path))
+        net = ['TPCRDR F:=A G:=B'] if kind != 'pc' else ['TURBOPC2', 'TURBOPC3', 'TPCNAME']
+        bat = ['@ECHO OFF', 'PROMPT $P$G', 'NE2000Q 0x60 5 0x300'] + net + list(load) + ['ECHO READY', '']
+        f.put('\r\n'.join(bat).encode(), 'AUTOEXEC.BAT')
+        f.save()
+        self.mon = self.dir + '/mon'
+        spawn(
+            ['qemu-system-i386', '-M', 'pc', '-m', '4', '-display', 'none', '-vga', 'std',
+             '-drive', f'file={self.img},if=floppy,format=raw', '-boot', 'a',
+             '-monitor', f'unix:{self.mon},server,nowait',
+             '-netdev', f'dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port={PORT + n},'
+                        f'remote.type=inet,remote.host=127.0.0.1,remote.port={PORT}',
+             '-device', f'ne2k_isa,netdev=n0,iobase=0x300,irq=5,mac=52:54:00:00:03:{n:02x}'],
+            self.dir + '/qemu.log')
+        while not os.path.exists(self.mon):
+            time.sleep(0.1)
+
+    def hmp(self, cmd):
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(5)
+        s.connect(self.mon)
+        for c in (None, cmd):
+            if c:
+                s.sendall(c.encode() + b'\n')
+            b = b''
+            while not b.endswith(b'(qemu) '):
+                b += s.recv(65536)
+        s.close()
+
+    def mem(self, addr, n):
+        self.hmp(f'pmemsave {addr} {n} "{self.dir}/mem"')
+        return open(self.dir + '/mem', 'rb').read()
+
+    def screen(self):
+        # FreeDOS scrolls by moving the start of the page (0040:004E)
+        d = self.mem(0xB8000 + int.from_bytes(self.mem(0x44E, 2), 'little'), 4000)
+        rows = [bytes(d[i * 160:i * 160 + 160:2]).decode('cp437').rstrip() for i in range(25)]
+        return '\n'.join(rows).rstrip()
+
+    def type(self, text):
+        for c in text:
+            self.hmp('sendkey ' + KEYS.get(c, 'shift-' + c.lower() if c.isupper() else c))
+            time.sleep(0.03)
+
+    def wait(self, text, secs=60):
+        end = time.time() + secs
+        while time.time() < end:
+            sc = self.screen()
+            if text(sc) if callable(text) else text in sc:
+                return sc
+            time.sleep(0.2)
+        return self.screen() + '\n[timeout]'
+
+    def start(self, cmd):
+        self.type('cls\n')
+        self.wait(lambda s: s.strip() in ('A:\\>', 'F:\\>'), 20)
+        self.type(cmd + '\n')
+
+    def end(self, secs=60):
+        return self.wait(lambda s: s.count('\n') > 0 and s.endswith(':\\>'), secs)
+
+    def run(self, cmd, secs=60):
+        self.start(cmd)
+        return self.end(secs)
+
+    def file(self, name):
+        f = Fat12(self.img)
+        return f.get(name) if f.find(name) else None
+
+
+def booted(*pcs):
+    for p in pcs:
+        s = p.wait('READY', 90)
+        if 'READY' not in s:
+            check(f'{p.kind}: DOS starts', False, s)
+            raise SystemExit(1)
+
+
+def test_loss(d, srv):
+    """The server goes away and comes back, in use and idle."""
+    big = os.urandom(300000)
+    open(d + '/A/BIG.DAT', 'wb').write(big)
+    open(d + '/A/ONE.TXT', 'w').write('first file\r\n')
+    open(d + '/B/TWO.TXT', 'w').write('second file\r\n')
+    out = os.urandom(200000)
+    open(d + '/OUT.DAT', 'wb').write(out)
+    pcs = [PC(d, k, [d + '/OUT.DAT']) for k in KINDS]
+    booted(*pcs)
+
+    def sane(when):
+        for p in pcs:
+            for i in (1, 2):
+                s = p.run('dir f:')
+                check(f'{p.kind}: DIR F: {when} ({i})', all(x in s for x in ('ONE ', 'BIG ', 'bytes free')) and
+                      re.search('300,?0(00|32)', s) and 'TWO' not in s and s.count('TXT') == 1, s)
+                s = p.run('type g:two.txt')
+                check(f'{p.kind}: TYPE G: {when} ({i})', 'second file' in s, s)
+
+    for down, when in ((12, 'after a long loss'), (0.3, 'after a quick restart')):
+        for p in pcs:
+            p.start('copy f:big.dat a:big.dat')
+        time.sleep(1.0)
+        srv.stop()
+        time.sleep(down)
+        srv.start()
+        for p in pcs:
+            s = p.end(60)
+            got = p.file('BIG.DAT')
+            if p.kind != 'pc':  # TURBOPC2 itself takes a failed read for the end of the file
+                check(f'{p.kind}: COPY from F: fails or is whole ({when}, {len(got or b"")} bytes)',
+                      '1 File' not in s and '1 file' not in s or got == big, s)
+        sane(when)
+    srv.stop()
+    srv.start()
+    sane('after a restart while idle')
+    for p in pcs:
+        p.start(f'copy a:out.dat f:out{p.kind}.dat')
+    time.sleep(1.0)
+    srv.stop()
+    srv.start()
+    for p in pcs:
+        s = p.end(60)
+        f = f'{d}/A/OUT{p.kind.upper()}.DAT'
+        n = open(f, 'rb').read() if os.path.exists(f) else b''
+        check(f'{p.kind}: COPY to F: fails or is whole ({len(n)} bytes)', '1 File' not in s and '1 file' not in s or n == out, s)
+    for p in pcs:
+        s = p.run('copy f:big.dat a:big.dat', 90)
+        check(f'{p.kind}: COPY from F: is whole again', p.file('BIG.DAT') == big, s)
+
+
+def test_prompt(d, srv):
+    """No server: DOS asks Abort, Retry, Fail, and each answer works."""
+    open(d + '/A/ONE.TXT', 'w').write('first file\r\n')
+    big = os.urandom(300000)
+    open(d + '/A/BIG.DAT', 'wb').write(big)
+    pcs = [PC(d, k) for k in KINDS if k != 'pc']
+    booted(*pcs)
+
+    def asked(s):
+        return s.endswith('?') and 'bort' in s
+
+    def ask(cmd):
+        for p in pcs:
+            p.start(cmd)
+        for p in pcs:
+            s = p.wait(asked, 60)
+            check(f'{p.kind}: {cmd}: DOS asks', 'bort' in s and 'etry' in s and 'ail' in s and 'drive F' in s, s)
+
+    def answer(key, good, what):
+        time.sleep(0.5)
+        for p in pcs:
+            p.type(key)
+        for p in pcs:
+            s = p.end(60)
+            check(f'{p.kind}: {what}', good(p, s), s)
+
+    srv.stop()
+    ask('type f:one.txt')
+    srv.start()
+    answer('r', lambda p, s: 'first file' in s, 'Retry carries on when the server is back')
+    for p in pcs:
+        p.start('copy f:big.dat a:big.dat')
+    time.sleep(1.0)
+    srv.stop()
+    for p in pcs:
+        s = p.wait(asked, 60)
+        check(f'{p.kind}: COPY: DOS asks', asked(s), s)
+    srv.start()
+    answer('r', lambda p, s: p.file('BIG.DAT') == big, 'COPY is whole after Retry')
+    srv.stop()
+    ask('type f:one.txt')
+    answer('f', lambda p, s: 'first file' not in s, 'Fail ends the command')
+    ask('type f:one.txt')
+    answer('a', lambda p, s: 'first file' not in s, 'Abort ends the command')
+    ask('type f:one.txt')
+    srv.start()
+    answer('r', lambda p, s: 'first file' in s, 'Retry works after an Abort')
+    for p in pcs:
+        s = p.run('dir f:')
+        check(f'{p.kind}: DIR F: still works', 'ONE ' in s and 'bytes free' in s, s)
+
+
+def main():
+    args = sys.argv[1:]
+    keep = '-k' in args
+    tests = [a for a in args if a != '-k']
+    if not tests or any('test_' + t not in globals() for t in tests):
+        raise SystemExit(__doc__)
+    for t in tests:
+        d = tempfile.mkdtemp(prefix='dostest-')
+        os.mkdir(d + '/build')
+        for o, s in (('TURBOPC.DRV', 'tpcpkt'), ('TPCRDR.COM', 'tpcrdr'), ('TPCNAME.COM', 'tpcname')):
+            subprocess.check_call([os.environ.get('NASM', 'nasm'), '-f', 'bin', '-i', TOP + '/src/',
+                                   '-o', f'{d}/build/{o}', f'{TOP}/src/{s}.asm'])
+        print(f'== {t} ({d})', flush=True)
+        try:
+            globals()['test_' + t](d, Server(d))
+        finally:
+            for p in KIDS:
+                p.kill()
+                p.wait()
+            if keep or fails:
+                print('kept ' + d)
+            else:
+                shutil.rmtree(d)
+    print(f'{len(fails)} failed' if fails else 'all passed')
+    return bool(fails)
+
+
+KINDS = os.environ.get('KINDS', 'rdr pc fd').split()
+
+if __name__ == '__main__':
+    sys.exit(main())

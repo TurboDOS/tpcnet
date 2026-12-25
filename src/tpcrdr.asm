@@ -197,11 +197,31 @@ ours:   mov     [cs:r_ax],ax
         mov     word [r_ax],0
         xor     bh,bh
         shl     bx,1
-        push    bx
-        call    chkfat
-        pop     bx
+        mov     [opnum],bx
+        mov     byte [again],0
+        mov     si,r_bx         ; keep the arguments for another try
+        mov     di,a_bx
+        mov     cx,3
+        rep     movsw
+.op:    call    chkfat
+        jc      .done
+        mov     bx,[opnum]
         call    [optab+bx]
-        mov     byte [busy],0
+.done:  cmp     word [errw],15h ; no answer from the server?
+        jne     .fin
+        call    lost
+        jc      .fin
+        push    cs
+        pop     es
+        cld
+        mov     si,a_bx
+        mov     di,r_bx
+        mov     cx,3
+        rep     movsw
+        mov     word [r_ax],0
+        mov     word [errw],0
+        jmp     .op
+.fin:   mov     byte [busy],0
 .out:   cli
         mov     ss,[oldss]
         mov     sp,[oldsp]
@@ -222,6 +242,139 @@ ours:   mov     [cs:r_ax],ax
         retf    2
 .err:   stc
         retf    2
+
+; The server did not answer. Try once more: tdfsd opens files again by name
+; after a restart. Then let DOS ask "Abort, Retry, Fail?" as it does for a
+; disk: a program that ignores the error of a read (COPY in DOS 3.31) would
+; take it for the end of the file. CF = give up, NC = do the call again.
+lost:   xor     byte [again],1
+        jnz     .r              ; CF = 0
+        mov     bx,[opnum]
+        mov     ah,1Eh          ; read, data area; retry and fail allowed
+        cmp     bx,09h*2
+        jne     .rd
+        inc     ah              ; write
+.rd:    mov     al,[drv]
+        push    ax
+        mov     dl,0
+        call    sdacpy
+        pop     ax
+        mov     byte [busy],0   ; Abort does not come back
+        pop     word [lostip]
+        cli                     ; DOS wants its own stack
+        mov     ss,[oldss]
+        mov     sp,[oldsp]
+        sti
+        push    ax              ; AX for INT 24h
+        cmp     byte [cs:fdos],0
+        je      .ask
+        call    hook24
+.ask:   mov     di,2            ; not ready
+        xor     si,si
+        mov     bp,si
+        mov     ax,1206h        ; invoke critical error
+        int     2Fh
+        mov     bx,cs
+        mov     ds,bx
+        cli
+        mov     ss,bx
+        mov     sp,stktop
+        sti
+        mov     byte [busy],1
+        push    word [lostip]
+        cmp     byte [fdos],0
+        je      .ans
+        call    free24
+        mov     al,[ans24]
+.ans:
+        cmp     al,1            ; Retry
+        stc
+        jne     .r
+        mov     dl,1
+        call    sdacpy
+        clc
+.r:     ret
+
+; FreeDOS 1.4 gives AL back unchanged from its second critical error on, so
+; there TPCRDR reads the answer itself as the INT 24h handler returns it.
+hook24: xor     ax,ax
+        mov     ds,ax
+        mov     byte [cs:ans24],3
+        mov     bx,new24
+        mov     cx,cs
+        cmp     [24h*4],bx      ; still there: a program left its handler
+        jne     .h              ; without an answer
+        cmp     [24h*4+2],cx
+        je      .r
+.h:     cli
+        xchg    bx,[24h*4]
+        xchg    cx,[24h*4+2]
+        sti
+        mov     [cs:old24],bx
+        mov     [cs:old24+2],cx
+.r:     push    cs
+        pop     ds
+        ret
+
+new24:  pushf
+        call    far [cs:old24]
+        mov     [cs:ans24],al
+        iret
+
+free24: push    ds
+        push    ax
+        lds     bx,[old24]
+        mov     cx,ds
+        xor     ax,ax
+        mov     ds,ax
+        cli
+        mov     [24h*4],bx
+        mov     [24h*4+2],cx
+        sti
+        pop     ax
+        pop     ds
+        ret
+
+; Save (DL = 0) or put back (DL = 1) what the call was given in the DOS data
+; area. The INT 24h handler of FreeCOM uses files, and FreeDOS keeps no copy.
+; The reply buffer is free between two tries.
+svtab:  dw      o_dta,0,4, o_fn1,0,256, o_found,-21,21
+        dw      o_sattr,0,1, o_mode,0,1, o_xact,0,2, o_xmode,0,2, 0
+%if 4+256+21+1+1+2+2 > 256+128
+%error the saved DOS data does not fit in rplbuf and wbuf
+%endif
+sdacpy: mov     si,svtab
+        mov     di,rplbuf
+.n:     lodsw
+        or      ax,ax
+        jz      .r
+        mov     bx,ax
+        lodsw
+        add     ax,[bx]
+        add     ax,[sda_off]
+        xchg    ax,cx
+        lodsw
+        xchg    ax,cx           ; AX = where in the data area, CX = length
+        cmp     word [bx],0     ; a field that only DOS 4 and later have
+        je      .n
+        push    si
+        mov     si,ax
+        push    cs
+        pop     es
+        or      dl,dl
+        jnz     .back
+        mov     ds,[sda_seg]
+        rep     movsb
+        push    cs
+        pop     ds
+        jmp     short .x
+.back:  mov     es,[sda_seg]
+        xchg    si,di
+        rep     movsb
+        mov     di,si
+.x:     pop     si
+        jmp     .n
+.r:     ret
 
 optab:  dw      op_none, op_rmdir, op_none, op_mkdir            ; 00
         dw      op_none, op_chdir, op_close, op_ok              ; 04
@@ -944,18 +1097,28 @@ op_read:
         call    setrec
         mov     ax,RQ_C33
         call    rpcsend
-        jc      .done
+        jc      .fail
 .rx:    call    rpcrecv
-        jc      .done
+        jc      .fail
         test    byte [rplbuf+M_FCD],FCD_RPREC
         jz      .end
         call    cprec
 .end:   test    byte [rplbuf+M_FCD],FCD_CONT
         jnz     .rx
-        cmp     byte [rplbuf+M_AL],0
+        mov     al,[rplbuf+M_AL]
+        or      al,al
         je      .loop
-.done:  mov     word [errw],0
-        mov     ax,[r_cx]
+        cmp     al,1            ; end of the file
+        je      .done
+        mov     word [errw],21h ; a record is locked
+        cmp     al,8
+        je      .fail
+        mov     word [errw],1Eh ; read fault: say the file has no handle on
+                                ; the server any more. A short count would
+                                ; look like the end of the file.
+.fail:  mov     word [r_cx],0
+        ret
+.done:  mov     ax,[r_cx]
         sub     ax,[remain]
         mov     [r_cx],ax
         mov     es,[r_es]
@@ -1088,9 +1251,13 @@ op_write:
         add     word [rec],1
         adc     word [rec+2],0
         jmp     .loop
-.full2: mov     word [errw],0   ; disk full or the like: nothing written
-        mov     word [r_cx],0
-        ret
+.full2: mov     word [r_cx],0
+        cmp     al,2            ; disk full: nothing written, no error
+        je      .fail
+        mov     word [errw],21h ; a record is locked
+        cmp     al,8
+        je      .fail
+        mov     word [errw],1Dh ; write fault
 .fail:  ret
 .fin:   ; records are whole on the host: set the byte length when this
         ; write touched the file's last record
@@ -1167,7 +1334,7 @@ oldrec: push    cs
         call    rpc
         jc      .r
         or      al,al
-        jnz     search.none
+        jnz     .none
         mov     si,rplbuf+M_REC
         mov     di,wbuf
         mov     cx,64
@@ -2101,17 +2268,17 @@ newreq: push    cs
         mov     byte [reqbuf+M_FCB+36],0B8h
         ret
 
-; Check if current [drv] is a native FAT drive; sets [fatfcn] (0=CP/M, >0=T41 base).
+; Check if current [drv] is a native FAT drive; sets [fatfcn] (0=CP/M, >0=T41
+; base). CF and errw if the server did not answer.
 chkfat: mov     bl,[drv]
         xor     bh,bh
         mov     al,[drvfat+bx]
         cmp     al,0FFh
         je      .probe
         mov     [fatfcn],al
+        clc
         ret
 .probe: mov     byte [fatfcn],0
-        cmp     byte [hellook],0
-        je      .r
         push    cs
         pop     es
         call    setdid
@@ -2126,7 +2293,7 @@ chkfat: mov     bl,[drv]
         rep     movsb
         mov     ax,RQ_T41
         call    rpc
-        jc      .rst
+        jc      .r
         or      al,al
         jz      .no
         mov     [fatfcn],al
@@ -2135,7 +2302,7 @@ chkfat: mov     bl,[drv]
         xor     ch,ch
         xor     ah,ah
         call    t41fat
-        jc      .rst
+        jc      .r
         or      al,al
         jnz     .no
         mov     al,[fatfcn]
@@ -2146,8 +2313,7 @@ chkfat: mov     bl,[drv]
         mov     [drvfat+bx],al
         mov     [fatfcn],al
         mov     word [errw],0
-        ret
-.rst:   mov     word [errw],0
+        clc
 .r:     ret
 
 ; T41 FATDIR call: AL=subfn offset, DH=dh, CH=ch, AH=FCD. Returns AL=reply AL.
@@ -2233,6 +2399,12 @@ rpcf:   mov     word [errw],15h ; not ready
         ret
 
 rpcsend:
+        push    ax
+        call    waithello       ; it may give us another node
+        mov     ax,[my_node]
+        mov     [reqbuf+M_SID],ax
+        mov     [reqbuf+M_OID],ax
+        pop     ax
         mov     [reqbuf+M_FCD],al
         mov     al,ah
         and     al,7Fh
@@ -2264,6 +2436,7 @@ rpcsend:
 ; Resident data
 
 ; SDA offsets: DOS 3.1-3.3 here, DOS 4+ and FreeDOS copied over at start
+o_dta   dw      0Ch             ; the transfer address
 o_fn1   dw      092h
 o_fn2   dw      112h
 o_found dw      1A7h
@@ -2283,6 +2456,13 @@ drvfat  times 26 db 0FFh        ; DOS drive -> FATDIR T41 base (FF=unknown, 0=CP
 fatfcn  db      0
 mod_fat db      'FATDIR  '
 busy    db      0
+opnum   dw      0               ; the call: 2 * AL
+again   db      0               ; 1 = tried a second time
+lostip  dw      0
+fdos    db      0               ; 1 = FreeDOS
+ans24   db      0
+old24   dd      0
+a_bx    dw      0,0,0           ; BX, CX, DX as DOS passed them
 drv     db      0
 tdrv    db      0
 r_ax    dw      0
@@ -2361,7 +2541,10 @@ install:
         call    puts
         mov     ah,30h
         int     21h
-        cmp     al,3
+        cmp     bh,0FDh
+        jne     .msdos
+        inc     byte [fdos]
+.msdos: cmp     al,3
         jb      .badver
         ja      .v4
         cmp     ah,10
