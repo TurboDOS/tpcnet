@@ -99,6 +99,10 @@ DOS the way MSCDEX and EtherDFS do:
   ran in between, TPCRDR searches again and skips.
 * FCB opens (old tools such as DOS 3.31 COMP) need INT 2Fh AX=120Ch after
   the SFT is filled, or DOS reports "FCB unavailable".
+* `src/tdfn.inc` gives programs TurboDOS/PC's function interface (INT 21h
+  AX=FF00h/FF01h). The routing of C5, T27, T28 and T31 follows LSTMGR and
+  SPOOLR of TurboDOS: 128 characters go out as one T32 (direct) or one
+  record of `-PRINTq.nnn` (spooled, T30 at the end).
 * It runs on its own 768-byte stack and refuses to be re-entered.
 * `send` waits until tdfsd has answered the HELLO, and drops replies to
   requests that were given up; ACK and DATA from before that HELLO are

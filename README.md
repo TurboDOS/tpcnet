@@ -22,6 +22,7 @@ TPCRDR exists: [FREEDOS.md](FREEDOS.md).
 | `src/tpcrdr.asm` → `TPCRDR.COM` | the INT 2Fh redirector (TSR) |
 | `src/tpcpkt.asm` → `TURBOPC.DRV` | network driver for TurboDOS/PC 1.08 |
 | `src/tpcname.asm` → `TPCNAME.COM` | INT 21h AH=60h (truename) for TurboDOS/PC's drives, so DOS 3.31 COPY works |
+| `src/tdfn.inc` | TurboDOS functions and print routing for programs, part of TPCRDR |
 | `src/link.inc`, `linkdef.inc`, `linkdata.inc` | tdfsd link protocol over a DOS packet driver, shared by TPCRDR and TPCPKT |
 | `build.sh` | assembles all three into `build/` (and copies them to `cdrive/`) |
 | `patches-tdfsd/` | the tdfsd changes DOS clients need, as patches (all in tdfsd main since PR 4 and PR 6) |
@@ -63,7 +64,7 @@ different, and DOS 2 has none).
 file name support (INT 21h AX=71xxh), so under Windows 9x it would only see
 8.3 names, and it is not meant to run under Windows itself.
 
-Memory: TPCRDR stays resident in about 11.5 KB of conventional memory
+Memory: TPCRDR stays resident in about 15 KB of conventional memory
 (it does not load itself high; LOADHIGH should work where DOS has UMBs,
 but that is untested).
 Any 8086 or later CPU.
@@ -81,7 +82,7 @@ TPCRDR /N:0101 F:=A O:=0120:O P:=0120:P   (per-drive server node in hex)
 It finds the packet driver, says HELLO to tdfsd using protocol v3 (so tdfsd
 assigns it a node ID and routes messages to other nodes when `route = allow`),
 marks the drive letters as network drives in the CDS and stays resident
-(about 12 KB). Letters past LASTDRIVE or already used are skipped with a
+(about 15 KB). Letters past LASTDRIVE or already used are skipped with a
 message. `/N:HHHH` sets the default server node (default `0101`), and
 `X:=[HHHH:]Y` overrides the target node per drive (e.g. `O:=0120:O` to reach
 `OSMASTRS` FAT drives via `tdfsd`).
@@ -111,9 +112,7 @@ What it does with each DOS call:
 Dates are 1-01-80: TurboDOS keeps none. Locks cover whole 128-byte records,
 as TurboDOS/PC's do, so both kinds of PC can share a file. They only keep
 out other locks: tdfsd doesn't check them on a read or write. A restart of
-tdfsd drops them. There is no printing yet: use
-TurboDOS/PC on a PC that needs to print to tdfsd. To remove TPCRDR,
-reboot (there is no unload).
+tdfsd drops them. To remove TPCRDR, reboot (there is no unload).
 
 When tdfsd stops answering, TPCRDR tries the call a second time, then has
 DOS ask `Abort, Retry, Fail?` as for a drive that isn't ready. A short
@@ -121,6 +120,27 @@ restart of tdfsd therefore only makes a COPY wait: tdfsd opens the file
 again by name. After a longer one, start tdfsd and press R. TurboDOS/PC
 doesn't ask: its COPY from a remote drive takes a server that goes away for
 the end of the file, and leaves a short file with "1 File(s) copied".
+
+### TurboDOS functions and printing
+
+Programs can call the C-functions and T-functions of TurboDOS/PC with INT
+21h AX=FF00h and FF01h (TurboDOS/PC Guide, chapter 3), on TPCRDR's drives
+and in the root directory. So these TurboDOS/PC programs work with TPCRDR:
+
+```
+TURBOPRN                (once, after TPCRDR: sends LPT output to TurboDOS)
+PRINT PRINTER=A         (direct to printer A of the default server)
+PRINT DRIVE=F QUEUE=A   (spooled to a file on F:, then queued)
+PRINT LOCAL             (the PC's own printer, as at the start)
+PRINTER A               (de-spool status)
+DATETIME                (set the PC's clock from the server)
+```
+
+A print job ends when a program ends; TYPE and COPY are part of COMMAND.COM
+and don't end it. If the server goes away, the rest of that job is lost.
+Printers and queues A-P are those of the default server (`/N:`). CHANGE and
+MASTER are untested with TPCRDR; tdfsd doesn't serve MASTER (T33). TPCRDR
+has no print filter of its own: without TURBOPRN all printing is local.
 
 ## TurboDOS/PC on the PC
 
@@ -171,7 +191,7 @@ tools/trace.py run/trace.txt   # decode tdfsd's frame trace
 run/rdrtest.sh             # rebuild TPCRDR, boot DOS 3.31 with LASTDRIVE=Z, load it
 FDHDA=copy-of-FD14LITE.img run/qemu-fd.sh   # FreeDOS 1.4 (installer: English,
                            # "No - Return to DOS"); D: = cdrive/
-run/dostest.py loss prompt locks   # automatic tests on DOS 3.31, TurboDOS/PC and
+run/dostest.py loss prompt locks functions print  # automatic tests on DOS 3.31, TurboDOS/PC and
                            # FreeDOS, in a temporary directory (see its header)
 tools/shot.sh out.png      # screenshot (FreeDOS text is not at B800:0)
 run/mkfloppy.sh OUT.img 5          # DOS 3.31 boot floppy with TurboDOS/PC
@@ -267,7 +287,9 @@ TPCRDR, MS-DOS 3.31 and FreeDOS 1.4 in QEMU: DIR, TYPE, COPY both ways
 with SAVE and LOAD there. `run/dostest.py` stops and starts tdfsd during
 COPY, DIR and TYPE and while the PC is idle, and answers the Abort, Retry,
 Fail prompt; it also locks regions of one file from two PCs, with each pair
-of DOS 3.31, FreeDOS and TurboDOS/PC.
+of DOS 3.31, FreeDOS and TurboDOS/PC. It compares 43 function calls with
+TurboDOS/PC's answers, and prints with the original TURBOPRN and PRINT, both
+direct and spooled, also with tdfsd stopped in between.
 
 TPCRDR + `OSMASTRS` native FAT12/FAT16 drives (`O:=0120:O`, `P:=0120:P`)
 via `tdfsd` (`route = allow`) in QEMU (MS-DOS 3.31): `DIR O:` and `DIR P:`
@@ -286,7 +308,7 @@ DIR and COPY. A direct job stays open (`.prn.part` in tdfsd's spool
 directory) until a program ends; TYPE and COPY don't end it, PRINT does. If tdfsd is down when TURBOPRN
 flushes its buffer, that text is lost, but the PC goes on.
 
-Not yet: printing in TPCRDR (INT 2Fh 1125h/1126h);
+Not yet: MASTER and CHANGE with TPCRDR; printing to an `OSMASTRS`;
 TurboDOS/PC locking with SHARE;
 a real PC on real Ethernet; link protocol version 2 (ACK carried in DATA:
 half the frames per request).

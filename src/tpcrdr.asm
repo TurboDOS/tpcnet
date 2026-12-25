@@ -37,6 +37,7 @@ M_DID   equ     01h
 M_PID   equ     03h
 M_SID   equ     04h
 M_OID   equ     06h
+M_OPR   equ     08h
 M_FCD   equ     0Ah
 M_AL    equ     0Bh
 M_CL    equ     0Ch
@@ -51,6 +52,7 @@ M_REC   equ     38h
 FCD_CONT  equ   04h
 FCD_RQFCB equ   08h
 FCD_RQREC equ   10h
+FCD_RPFCB equ   20h
 FCD_RPREC equ   40h
 
 ; FCB fields
@@ -112,7 +114,9 @@ int2f:  cmp     ah,11h
         jnz     .fn
         mov     al,0FFh         ; installation check
         iret
-.fn:    cmp     al,2Eh
+.fn:    cmp     al,22h
+        je      .term
+        cmp     al,2Eh
         ja      .chain
         push    bx
         mov     bl,al
@@ -167,8 +171,38 @@ int2f:  cmp     ah,11h
         pop     bx
 .chain: jmp     far [cs:old2f]
 
+; A program ends. If that was Abort at our prompt, the call it was in is over.
+; Its print job ends too.
+.term:  cmp     byte [cs:busy],2
+        jne     .job
+        mov     byte [cs:busy],0
+.job:   cmp     byte [cs:pjob],0
+        je      .chain
+        push    ax
+        push    cx
+        mov     ax,0FF01h
+        mov     cl,28
+        pushf
+        push    cs
+        call    int21
+        pop     cx
+        pop     ax
+        jmp     .chain
+
 ; A request for one of our drives: save the registers, change to our stack.
-ours:   mov     [cs:r_ax],ax
+ours:   push    ax
+        mov     al,1
+        xchg    al,[cs:busy]
+        or      al,al
+        pop     ax
+        jz      .free
+        mov     ax,1Fh          ; we are not re-entrant
+        stc
+        retf    2
+.free:  mov     word [cs:body],rdmain
+
+; [busy] is ours: run [body] on our stack and return from the interrupt.
+enter:  mov     [cs:r_ax],ax
         mov     [cs:r_bx],bx
         mov     [cs:r_cx],cx
         mov     [cs:r_dx],dx
@@ -190,12 +224,37 @@ ours:   mov     [cs:r_ax],ax
         mov     ds,ax
         mov     es,ax
         cld
-        mov     word [errw],1Fh
-        cmp     byte [busy],0
-        jne     .out
-        mov     byte [busy],1
         mov     word [errw],0
-        mov     bl,[r_ax]
+        call    [body]
+        cli                     ; [busy] keeps an interrupt from using r_*
+        mov     ss,[oldss]      ; and the stack until the very end
+        mov     sp,[oldsp]
+        mov     bx,[r_bx]
+        mov     cx,[r_cx]
+        mov     dx,[r_dx]
+        mov     si,[r_si]
+        mov     di,[r_di]
+        mov     bp,[r_bp]
+        mov     es,[r_es]
+        cmp     word [body],rdmain
+        jne     .int21
+        mov     ax,[errw]
+        or      ax,ax
+        jnz     .err
+        mov     ax,[r_ax]
+.err:   mov     ds,[cs:r_ds]
+        cmp     word [cs:errw],1        ; CF = no error
+        cmc
+        mov     byte [cs:busy],0
+        sti
+        retf    2
+.int21: mov     ax,[r_ax]
+        mov     ds,[cs:r_ds]
+        mov     byte [cs:busy],0
+        iret
+
+; One of the calls of a network drive.
+rdmain: mov     bl,[r_ax]
         mov     word [r_ax],0
         xor     bh,bh
         shl     bx,1
@@ -210,9 +269,9 @@ ours:   mov     [cs:r_ax],ax
         mov     bx,[opnum]
         call    [optab+bx]
 .done:  cmp     word [errw],15h ; no answer from the server?
-        jne     .fin
+        jne     .r
         call    lost
-        jc      .fin
+        jc      .r
         push    cs
         pop     es
         cld
@@ -223,27 +282,7 @@ ours:   mov     [cs:r_ax],ax
         mov     word [r_ax],0
         mov     word [errw],0
         jmp     .op
-.fin:   mov     byte [busy],0
-.out:   cli
-        mov     ss,[oldss]
-        mov     sp,[oldsp]
-        sti
-        mov     bx,[cs:r_bx]
-        mov     cx,[cs:r_cx]
-        mov     dx,[cs:r_dx]
-        mov     si,[cs:r_si]
-        mov     di,[cs:r_di]
-        mov     bp,[cs:r_bp]
-        mov     es,[cs:r_es]
-        mov     ds,[cs:r_ds]
-        mov     ax,[cs:errw]
-        or      ax,ax
-        jnz     .err
-        mov     ax,[cs:r_ax]
-        clc
-        retf    2
-.err:   stc
-        retf    2
+.r:     ret
 
 ; The server did not answer. Try once more: tdfsd opens files again by name
 ; after a restart. Then let DOS ask "Abort, Retry, Fail?" as it does for a
@@ -261,7 +300,7 @@ lost:   xor     byte [again],1
         mov     dl,0
         call    sdacpy
         pop     ax
-        mov     byte [busy],0   ; Abort does not come back
+        mov     byte [busy],2   ; Abort does not come back: see .term
         pop     word [lostip]
         cli                     ; DOS wants its own stack
         mov     ss,[oldss]
@@ -280,7 +319,7 @@ lost:   xor     byte [again],1
         mov     ds,bx
         cli
         mov     ss,bx
-        mov     sp,stktop
+        mov     sp,stktop-2     ; the return address of [body] is there
         sti
         mov     byte [busy],1
         push    word [lostip]
@@ -2513,6 +2552,7 @@ rpcsend:
         clc
         ret
 
+%include "tdfn.inc"
 %define FAILRST
 %include "link.inc"
 
@@ -2539,7 +2579,8 @@ drvnod  times 26 dw 0           ; DOS drive -> server node (0 = srv_node)
 drvfat  times 26 db 0FFh        ; DOS drive -> FATDIR T41 base (FF=unknown, 0=CP/M)
 fatfcn  db      0
 mod_fat db      'FATDIR  '
-busy    db      0
+busy    db      0               ; 1 = in a call, 2 = and DOS asks Abort, Retry
+body    dw      0
 opnum   dw      0               ; the call: 2 * AL
 again   db      0               ; 1 = tried a second time
 lostip  dw      0
@@ -2609,6 +2650,9 @@ cdir    times CDIRMAX db 0
 reqbuf  times 184 db 0
 rplbuf  times 256 db 0
 wbuf    times 128 db 0
+pbuf    times 128 db 0          ; characters to print
+pfcb    times 36 db 0           ; the spool file
+sfcb    times 36 db 0           ; the FCB of the last C17
 ftab    times NFILE*FSZ db 0
         align   2
 stack   times STKSZ db 0
@@ -2684,6 +2728,20 @@ install:
         mov     dx,int2f
         mov     ax,252Fh
         int     21h
+        mov     ax,3521h
+        int     21h
+        mov     [old21],bx
+        mov     [old21+2],es
+        mov     dx,int21
+        mov     ax,2521h
+        int     21h
+        mov     si,drvmap-1     ; spool files go to our first drive
+.spd:   inc     si
+        cmp     byte [si],0FFh
+        je      .spd
+        sub     si,drvmap
+        mov     ax,si
+        mov     [spdrv],al
         call    setcds
         mov     es,[2Ch]        ; free the environment
         mov     ah,49h

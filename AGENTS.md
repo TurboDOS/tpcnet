@@ -115,6 +115,7 @@ shipped system does what the manuals describe.
 | `src/tpcrdr.asm` | TPCRDR, the INT 2Fh redirector (TSR) |
 | `src/tpcpkt.asm` | TURBOPC.DRV for TurboDOS/PC |
 | `src/tpcname.asm` | TPCNAME.COM: INT 21h AH=60h truename for TurboDOS/PC drives |
+| `src/tdfn.inc` | INT 21h AX=FF00h/FF01h and print routing, part of TPCRDR |
 | `src/link.inc`, `linkdef.inc`, `linkdata.inc` | tdfsd link protocol over a packet driver, shared by TPCRDR and TPCPKT |
 | `build.sh` | assembles all three into `build/` and copies them to `cdrive/` |
 | `run/` | QEMU test rig: DOS 3.31 and FreeDOS VMs, a private tdfsd, `mkfloppy.sh` |
@@ -153,7 +154,8 @@ tools/trace.py run/trace.txt
 tdfsd (`TDFSD=`) and the boot floppies (`IMAGES=`), so it also runs in a
 cloud session with copies of the lab's floppies; its header says how. Run it
 after any change to `src/`; `KINDS=rdr`, `pc` or `fd` picks one kind of PC,
-and several can run at the same time.
+and several can run at the same time. The `functions` and `print` tests also
+need the TurboDOS/PC files (`TPCFILES=`): never commit those.
 
 The rig's tdfsd is separate from the lab's (UDP 7110, not 7011), so tests
 here don't disturb the running lab. The lab's dos-1 and fdos-1 boot
@@ -179,6 +181,13 @@ QEMU's `e1000` can't run E1000PKT (no working I/O-port window).
 * **Not re-entrant.** TPCRDR runs on its own 768-byte stack and refuses a
   nested call (`busy`). Don't call DOS from inside a redirector handler
   unless the call is known to be safe there.
+* **[busy]** is taken before anything is saved and given back with the last
+  instruction, because TURBOPRN calls us from the timer interrupt. It is 2
+  while DOS asks Abort, Retry, Fail; INT 2Fh 1122h (a program ends) frees it
+  after Abort, and ends the print job.
+* **Functions for programs** use process id 1, DOS files process id 0, so
+  that tdfsd keeps their searches apart. The current directory is one per
+  drive for both: `setdrv` goes to the root, and `resolve` caches that.
 * **A server that goes away.** A call that gets no answer ends with error
   15h; `lost` then runs it again from the start, so a handler must not
   change the SFT or the search block before its last request has worked.
@@ -211,7 +220,7 @@ QEMU's `e1000` can't run E1000PKT (no working I/O-port window).
 * **FreeDOS** has no serial console: FreeCOM takes no input after
   `CTTY AUX`. Use the screen (VNC, `tools/shot.sh`). TurboDOS/PC does not
   run on FreeDOS at all; only TPCRDR does.
-* Not done yet: printing in TPCRDR (INT 2Fh 1125h/1126h), and any real-hardware test.
+* Not done yet: any real-hardware test of locks and printing.
 
 ## Conventions
 
