@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Test TPCRDR and TURBOPC.DRV on emulated DOS PCs against a private tdfsd.
 
-  run/dostest.py [-k] TEST ...      TEST = loss, prompt, locks (-k keeps the work directory)
+  run/dostest.py [-k] TEST ...      TEST = loss, prompt, locks, functions, print (-k keeps the work directory)
 
 Needs qemu-system-i386, nasm and:
   TDFSD   the tdfsd program            (default tdfsd/tdfsd)
   IMAGES  directory with the floppies  (default images/): dos331rdr.img and
           dos331.img as run/mkfloppy.sh makes them, fd14.img for FreeDOS.
           They are copied, never changed.
+  TPCFILES  directory with the TurboDOS/PC programs, for the test print
 The programs under test are assembled from src/ and replace those on the
 floppies. Everything runs in a temporary directory; the lab is not touched.
 """
@@ -90,8 +91,8 @@ class PC:
         f.put('\r\n'.join(bat).encode(), 'AUTOEXEC.BAT')
         f.save()
         self.mon = self.dir + '/mon'
-        spawn(
-            ['qemu-system-i386', '-M', 'pc', '-m', '4', '-display', 'none', '-vga', 'std',
+        self.p = spawn(
+            ['qemu-system-i386', '-M', 'pc', '-m', '4', '-rtc', 'base=1999-05-05', '-display', 'none', '-vga', 'std',
              '-drive', f'file={self.img},if=floppy,format=raw', '-boot', 'a',
              '-monitor', f'unix:{self.mon},server,nowait',
              '-netdev', f'dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port={PORT + n},'
@@ -325,6 +326,96 @@ def test_locks(d, srv):
         key(one, 'd', 'ok', 'locks go when the program ends')
         one.type('q')
         one.end(20)
+
+
+def test_functions(d, srv):
+    """TurboDOS functions: the same answers as with TurboDOS/PC."""
+    com = d + '/TFN.COM'
+    assemble(HERE + '/dos/tfn.asm', com)
+    out = {}
+    for k in ['pc'] + [k for k in KINDS if k != 'pc']:
+        for n in os.listdir(d + '/A'):
+            os.remove(f'{d}/A/{n}')
+        open(d + '/A/ONE.TXT', 'wb').write(b'1' * 128 + b'2' * 128)
+        open(d + '/B/TWO.TXT', 'wb').write(b'3' * 128)
+        p = PC(d, k, [com])
+        booted(p)
+        p.run('a:tfn > a:out.txt')
+        p.run('type a:out.txt')     # and it is on the disk
+        out[k] = (p.file('OUT.TXT') or b'').decode('cp437').splitlines()
+        p.p.kill()
+    for k in out:   # not the same: where DOS loads TFN, and the first spool drive
+        out[k] = [re.sub('^(C33.{16})....', r'\1', l) for l in out[k]]
+        out[k][4:5] = [re.sub('FF..', 'FF', l, count=1) for l in out[k][4:5]]
+    for k in out:
+        if k == 'pc':
+            continue
+        same = [a == b for a, b in zip(out[k], out['pc'])]
+        check(f'{k}: {len(same)} calls answer as with TurboDOS/PC', out[k] and len(out[k]) == len(out['pc']) and all(same),
+              '\n'.join(f'{a}\n{b}   <- TurboDOS/PC' for a, b in zip(out[k], out['pc']) if a != b))
+
+
+def test_print(d, srv):
+    """TurboDOS/PC's TURBOPRN, PRINT, PRINTER and DATETIME (in TPCFILES)."""
+    src = os.environ['TPCFILES']
+    files = []
+    for n in ('turboprn.com', 'print.com', 'printer.com', 'datetime.com'):
+        files.append(f'{d}/{n.upper()}')
+        shutil.copyfile(f'{src}/{n}', files[-1])
+    open(d + '/A/ONE.TXT', 'w').write('first file\r\n')
+    files.append(d + '/LOCAL.TXT')
+    open(files[-1], 'w').write('from the PC\r\n' * 20)
+
+    def jobs():
+        """the finished jobs in tdfsd's spool directory, oldest first"""
+        fs = [f'{d}/spool/{n}' for n in os.listdir(d + '/spool') if n.endswith('.prn')]
+        return [open(f, 'rb').read().rstrip(b'\0') for f in sorted(fs, key=os.path.getmtime)]
+
+    for k in KINDS:
+        p = PC(d, k, files, ['A:TURBOPRN'])
+        booted(p)
+        old = len(jobs())
+        s = p.run('a:print')
+        check(f'{k}: PRINT shows LOCAL at first', 'LOCAL' in s, s)
+        s = p.run('a:print p=a')
+        check(f'{k}: PRINT P=A', 'PRINTER A' in s, s)
+        p.run('copy f:one.txt prn')
+        p.run('type f:one.txt >prn')
+        time.sleep(2)
+        part = [n for n in os.listdir(d + '/spool') if n.endswith('.part')]
+        check(f'{k}: the text goes out while the job is open', len(part) == 1 and
+              os.path.getsize(f'{d}/spool/{part[0]}') >= 24, str(os.listdir(d + '/spool')))
+        s = p.run('a:print')
+        new = jobs()[old:]
+        check(f'{k}: the job ends with the next program', len(new) == 1 and new[0].count(b'first file') == 2, f'{new} {s}')
+        s = p.run('a:print d=f q=a')
+        check(f'{k}: PRINT D=F Q=A', 'DRIVE F' in s and 'QUEUE A' in s, s)
+        p.run('copy f:one.txt prn')
+        spool = os.listdir(d + '/A')
+        s = p.run('a:print')
+        new = jobs()[old + 1:]
+        check(f'{k}: spooled to a file, printed, file deleted', '-PRINT-A.001' in spool and len(new) == 1 and
+              b'first file' in new[0] and not [n for n in os.listdir(d + '/A') if n.startswith('-')], f'{spool} {new} {s}')
+        p.run('a:print p=a')
+        srv.stop()
+        s = p.run('copy a:local.txt prn')
+        check(f'{k}: the PC goes on when the server is gone', s.endswith(':\\>'), s)
+        srv.start()
+        time.sleep(2)
+        p.run('a:print')
+        old = len(jobs())
+        p.run('copy a:local.txt prn')
+        s = p.run('a:print')
+        check(f'{k}: printing works again after that', any(b'from the PC' in j for j in jobs()[old:]), f'{jobs()[old:]} {s}')
+        s = p.run('a:print l')
+        check(f'{k}: PRINT LOCAL', 'LOCAL' in s, s)
+        s = p.run('a:printer a')
+        check(f'{k}: PRINTER A', 'QUEUE A' in s, s)
+        p.run('a:datetime')
+        p.start('date')         # the PC's own clock says 1999
+        s = p.wait('nter new date', 20)
+        check(f'{k}: DATETIME sets the server\'s date', re.search(time.strftime('%m-%d-(20)?%y'), s) is not None, s)
+        p.p.kill()
 
 
 def main():
