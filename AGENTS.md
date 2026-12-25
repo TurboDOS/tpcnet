@@ -211,8 +211,7 @@ QEMU's `e1000` can't run E1000PKT (no working I/O-port window).
 * **FreeDOS** has no serial console: FreeCOM takes no input after
   `CTTY AUX`. Use the screen (VNC, `tools/shot.sh`). TurboDOS/PC does not
   run on FreeDOS at all; only TPCRDR does.
-* Not done yet: printing and record locks in TPCRDR (INT 2Fh 1125h/1126h,
-  110Ah; lock calls are accepted and ignored), and any real-hardware test.
+* Not done yet: printing in TPCRDR (INT 2Fh 1125h/1126h), and any real-hardware test.
 
 ## Conventions
 

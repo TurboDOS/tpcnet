@@ -77,6 +77,8 @@ RQ_T41_NR equ   0A910h          ; user function (record in only)
 RQ_T41_0 equ    0A900h          ; user function (no record)
 RQ_T44  equ     0AC28h          ; open (BL=1: CR = byte count, FF: length)
 RQ_T45  equ     0AD28h          ; make
+RQ_T46  equ     0AE18h          ; lock bytes: offset and length in the record
+RQ_T47  equ     0AF18h          ; unlock them
 RQ_T48  equ     0B018h          ; set the byte length from the record
 
 ; ---------------------------------------------------------------------------
@@ -383,7 +385,7 @@ sdacpy: mov     si,svtab
 
 optab:  dw      op_none, op_rmdir, op_none, op_mkdir            ; 00
         dw      op_none, op_chdir, op_close, op_ok              ; 04
-        dw      op_read, op_write, op_ok, op_ok                 ; 08
+        dw      op_read, op_write, op_lock, op_unlock           ; 08
         dw      op_space, op_none, op_setattr, op_getattr      ; 0C
         dw      op_none, op_rename, op_none, op_delete          ; 10
         dw      op_none, op_none, op_open, op_create            ; 14
@@ -1363,6 +1365,68 @@ setlen: push    ax
         jz      .r
         mov     word [errw],5
         stc
+.r:     ret
+
+; Lock (110Ah) and unlock (110Bh) a region of the file.
+; DOS 4 and later: BL = 0 lock, 1 unlock, DS:DX -> offset and length (dwords).
+; DOS 3.x: CX:DX = offset, SI = high word of the length, low word on the stack.
+; TurboDOS/PC locks whole 128-byte records; so do we, to share with it.
+op_unlock:
+        mov     word [locfn],RQ_T47
+        jmp     short lkreg
+op_lock:
+        mov     word [locfn],RQ_T46
+        cmp     word [o_xact],0
+        je      lkreg           ; DOS 3.x
+        cmp     byte [r_bx],0
+        je      lkreg
+        mov     word [locfn],RQ_T47
+lkreg:  call    sftslot
+        jc      .r
+        mov     ax,[r_dx]       ; SI:DI = offset, CX:AX = length
+        mov     di,ax
+        mov     si,[r_cx]
+        mov     cx,[r_si]
+        mov     ax,[stkw]
+        cmp     word [o_xact],0
+        je      .got
+        mov     es,[r_ds]
+        mov     bx,[r_dx]
+        mov     di,[es:bx]
+        mov     si,[es:bx+2]
+        mov     ax,[es:bx+4]
+        mov     cx,[es:bx+6]
+.got:   mov     dx,ax
+        or      dx,cx
+        jz      .r              ; no bytes: nothing to do
+        add     ax,di           ; CX:AX = end, rounded up
+        adc     cx,si
+        jc      .top
+        add     ax,127
+        adc     cx,0
+        jnc     .end
+.top:   mov     ax,0FFFFh
+        mov     cx,ax
+.end:   and     al,80h
+        and     di,0FF80h
+        sub     ax,di
+        sbb     cx,si
+        push    ax
+        push    cx
+        push    di
+        push    si
+        mov     bx,[slotp]
+        call    fcbreq
+        pop     word [reqbuf+M_REC+2]
+        pop     word [reqbuf+M_REC]
+        pop     word [reqbuf+M_REC+6]
+        pop     word [reqbuf+M_REC+4]
+        mov     ax,[locfn]
+        call    rpc
+        jc      .r
+        or      al,al
+        jz      .r
+        mov     word [errw],21h ; lock violation
 .r:     ret
 
 op_seekend:
@@ -2538,6 +2602,7 @@ xfer    dd      0
 osize   dw      0,0
 nsize   dw      0,0
 wend    dw      0,0
+locfn   dw      0
 
 %include "linkdata.inc"
 

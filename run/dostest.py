@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test TPCRDR and TURBOPC.DRV on emulated DOS PCs against a private tdfsd.
 
-  run/dostest.py [-k] TEST ...      TEST = loss, prompt (-k keeps the work directory)
+  run/dostest.py [-k] TEST ...      TEST = loss, prompt, locks (-k keeps the work directory)
 
 Needs qemu-system-i386, nasm and:
   TDFSD   the tdfsd program            (default tdfsd/tdfsd)
@@ -40,6 +40,10 @@ def check(what, ok, show=''):
         fails.append(what)
         if show:
             print('      | ' + show.replace('\n', '\n      | '), flush=True)
+
+
+def assemble(src, out):
+    subprocess.check_call([os.environ.get('NASM', 'nasm'), '-f', 'bin', '-i', TOP + '/src/', '-o', out, src])
 
 
 class Server:
@@ -288,6 +292,41 @@ def test_prompt(d, srv):
         check(f'{p.kind}: DIR F: still works', 'ONE ' in s and 'bytes free' in s, s)
 
 
+def test_locks(d, srv):
+    """Two PCs lock regions of one file, with every kind on either side."""
+    open(d + '/A/LOCK.DAT', 'wb').write(bytes(1000))
+    com = d + '/LOCKS.COM'
+    assemble(HERE + '/dos/locks.asm', com)
+    pcs = [PC(d, k, [com]) for k in KINDS + KINDS[:1]]
+    booted(*pcs)
+    for one, two in [(a, b) for i, a in enumerate(pcs) for b in pcs[i + 1:]]:
+        for p in (one, two):
+            p.start('locks')
+            p.wait('= ok', 20)
+        n = {one: 1, two: 1}
+
+        def key(p, k, want, what):
+            p.type(k)
+            n[p] += 1
+            s = p.wait(lambda s: s.count('\n') >= n[p] and re.search('(ok|[0-9A-F]{4})$', s), 20)
+            check(f'{one.kind}/{two.kind}: {what}', s.endswith(f'{k} {want}'), s)
+
+        key(one, 'a', 'ok', 'the first locks record 0')
+        key(two, 'b', '0021', 'the second is refused in record 0')
+        key(two, 'c', 'ok', 'the second locks record 1')
+        key(one, 'd', '0021', 'the first is refused over records 0 and 1')
+        key(one, 'e', 'ok', 'a lock past the end of the file')
+        key(two, 'e', '0021', 'the second is refused there')
+        key(one, 'F', '0021', 'unlock of a region that is not locked')
+        key(one, 'A', 'ok', 'the first unlocks record 0')
+        key(two, 'b', 'ok', 'the second gets it')
+        two.type('q')
+        two.end(20)
+        key(one, 'd', 'ok', 'locks go when the program ends')
+        one.type('q')
+        one.end(20)
+
+
 def main():
     args = sys.argv[1:]
     keep = '-k' in args
@@ -298,8 +337,7 @@ def main():
         d = tempfile.mkdtemp(prefix='dostest-')
         os.mkdir(d + '/build')
         for o, s in (('TURBOPC.DRV', 'tpcpkt'), ('TPCRDR.COM', 'tpcrdr'), ('TPCNAME.COM', 'tpcname')):
-            subprocess.check_call([os.environ.get('NASM', 'nasm'), '-f', 'bin', '-i', TOP + '/src/',
-                                   '-o', f'{d}/build/{o}', f'{TOP}/src/{s}.asm'])
+            assemble(f'{TOP}/src/{s}.asm', f'{d}/build/{o}')
         print(f'== {t} ({d})', flush=True)
         try:
             globals()['test_' + t](d, Server(d))
