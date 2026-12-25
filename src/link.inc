@@ -54,6 +54,7 @@ newboot:
         mov     byte [txseq],0
         mov     byte [hellook],0
         mov     byte [pings],0
+        mov     byte [npend],0  ; answers to requests given up
         call    tick
         mov     [pingat],ax
         call    sendhello0
@@ -278,7 +279,9 @@ frame:  ; for us only (unicast to our MAC)
         je      .ping
 .ret:   ret
 
-.ack:   and     ah,1
+.ack:   cmp     byte [hellook],0
+        je      .ret
+        and     ah,1
         cmp     byte [waitack],0
         je      .ret
         cmp     ah,[txseq]
@@ -303,8 +306,14 @@ frame:  ; for us only (unicast to our MAC)
         je      .same
 .rst:   ; the server restarted: its new link takes any seq from us, and
         ; we take any seq from it. (Its sessions are gone; TurboDOS/PC
-        ; finds out from the replies.)
+        ; finds out from the replies.) A request without its ACK is sent
+        ; again; one that had its ACK gets no reply any more.
         mov     byte [lastrx],0FFh
+%ifndef FAILRST                 ; TPCRDR makes the whole call again
+        cmp     byte [waitack],0
+        jne     .newsrv
+%endif
+        mov     byte [reset],1
 .newsrv:
         mov     [srvboot],ax
         mov     [srvboot+2],dx
@@ -315,14 +324,17 @@ frame:  ; for us only (unicast to our MAC)
         or      ax,ax
         jz      .nonod
         mov     [my_node],ax
-.nonod: mov     byte [hellook],1
-        pop     ax
+.nonod: pop     ax
         or      ah,ah
-        jnz     .ret
-        mov     ah,1
+        jnz     .hans
+        mov     ah,1            ; its own HELLO, not the answer to ours
         jmp     sendhello
+.hans:  mov     byte [hellook],1
+        ret
 
-.data:  test    ah,80h          ; piggybacked ACK?
+.data:  cmp     byte [hellook],0        ; from before we started over: it
+        je      .ret                    ; answers a request given up
+        test    ah,80h          ; piggybacked ACK?
         jz      .nopig
         push    ax
         push    cx
@@ -392,7 +404,26 @@ send:   cld
         mov     cl,[si]
         xor     ch,ch
         pop     ds
-        jcxz    .ok
+        or      cx,cx
+        jnz     .some
+        xor     al,al
+        ret
+.some:  call    quiet
+        ; what waits here answers an earlier request
+.old:   mov     byte [npend],0
+        call    service
+        mov     bl,[rout]
+        xor     bh,bh
+        cmp     byte [slotst+bx],2
+        je      .old
+        mov     byte [npend],0
+        call    waithello
+        jc      .fail
+        push    ds
+        lds     si,[uptr]
+        mov     cl,[si]
+        xor     ch,ch
+        pop     ds
         ; copy the message into the data frame
         push    ds
         push    cs
@@ -421,8 +452,10 @@ send:   cld
         call    service
         cmp     byte [waitack],0
         je      .ok
+%ifdef FAILRST
         cmp     byte [reset],0
         jne     .lost
+%endif
         cmp     byte [gone],0
         jne     .lost
         call    tick
@@ -439,6 +472,21 @@ send:   cld
 .ok:    xor     al,al
         ret
 
+; Wait until the server has answered our HELLO, T_INIT at most. CF if not.
+waithello:
+        call    tick
+        mov     [t0],ax
+.w:     cmp     byte [hellook],0
+        jne     .r              ; CF = 0
+        sti
+        call    service
+        call    tick
+        sub     ax,[t0]
+        cmp     ax,T_INIT
+        jb      .w
+        stc
+.r:     ret
+
 ; ---------------------------------------------------------------------------
 ; CL=0: receive the next message into useg:uoff.
 
@@ -453,9 +501,13 @@ receive:
         jne     .have
         sti
         call    service
+        cmp     byte [npend],0
+        jne     .have
+        cmp     byte [reset],0
+        jne     .over
         cmp     byte [gone],0
         je      .wait
-        call    newboot
+.over:  call    newboot
 .fail:  mov     al,0FFh
         ret
 .have:  mov     al,[pin]

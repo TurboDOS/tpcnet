@@ -100,6 +100,10 @@ DOS the way MSCDEX and EtherDFS do:
 * FCB opens (old tools such as DOS 3.31 COMP) need INT 2Fh AX=120Ch after
   the SFT is filled, or DOS reports "FCB unavailable".
 * It runs on its own 768-byte stack and refuses to be re-entered.
+* `send` waits until tdfsd has answered the HELLO, and drops replies to
+  requests that were given up; ACK and DATA from before that HELLO are
+  ignored. A request that had its ACK gets no reply after a restart of
+  tdfsd, so its call fails at once and is made again.
 * Reads ask for at most 128 records at a time: tdfsd queues all the
   continuation replies at once (LK_TXQ 160).
 

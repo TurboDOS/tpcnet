@@ -43,7 +43,7 @@ pin        db  0
 npend      db  0
 
         align   2
-ctlbuf     times HDR+16 db 0
+ctlbuf     times ETHMIN db 0      ; xmit pads it to the shortest frame
 databuf    times HDR+192 db 0
 pend       times NPEND*PENDSZ db 0
         align   16

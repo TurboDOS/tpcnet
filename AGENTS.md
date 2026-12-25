@@ -149,6 +149,12 @@ FDHDA=copy-of-FD14LITE.img run/qemu-fd.sh   # FreeDOS 1.4
 tools/trace.py run/trace.txt
 ```
 
+`run/dostest.py TEST ...` is the automatic one. It needs only qemu, nasm, a
+tdfsd (`TDFSD=`) and the boot floppies (`IMAGES=`), so it also runs in a
+cloud session with copies of the lab's floppies; its header says how. Run it
+after any change to `src/`; `KINDS=rdr`, `pc` or `fd` picks one kind of PC,
+and several can run at the same time.
+
 The rig's tdfsd is separate from the lab's (UDP 7110, not 7011), so tests
 here don't disturb the running lab. The lab's dos-1 and fdos-1 boot
 floppies come from `run/mkfloppy.sh` (`RDR=1` for TPCRDR, `FD=1` for
@@ -173,6 +179,14 @@ QEMU's `e1000` can't run E1000PKT (no working I/O-port window).
 * **Not re-entrant.** TPCRDR runs on its own 768-byte stack and refuses a
   nested call (`busy`). Don't call DOS from inside a redirector handler
   unless the call is known to be safe there.
+* **A server that goes away.** A call that gets no answer ends with error
+  15h; `lost` then runs it again from the start, so a handler must not
+  change the SFT or the search block before its last request has worked.
+  The prompt is INT 2Fh AX=1206h. FreeDOS 1.4 loses its answer from the
+  second time on, so there TPCRDR catches it at INT 24h.
+* **Control frames are padded to 60 bytes in their buffer** by `xmit`, so
+  `ctlbuf` must be that long. When it was 34, each ACK and HELLO wiped the
+  start of `databuf`, and a request sent again after a restart was empty.
 * **Reads** ask for at most 128 records per request (`MAXRD`): tdfsd
   queues all continuation replies at once.
 * **Receive queue.** When the 4-message queue is full, frames stay in the

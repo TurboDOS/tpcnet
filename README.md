@@ -112,6 +112,13 @@ is accepted and ignored for now, and there is no printing yet: use
 TurboDOS/PC on a PC that needs to print to tdfsd. To remove TPCRDR,
 reboot (there is no unload).
 
+When tdfsd stops answering, TPCRDR tries the call a second time, then has
+DOS ask `Abort, Retry, Fail?` as for a drive that isn't ready. A short
+restart of tdfsd therefore only makes a COPY wait: tdfsd opens the file
+again by name. After a longer one, start tdfsd and press R. TurboDOS/PC
+doesn't ask: its COPY from a remote drive takes a server that goes away for
+the end of the file, and leaves a short file with "1 File(s) copied".
+
 ## TurboDOS/PC on the PC
 
 TURBOPC.DRV carries the tdfsd link protocol in raw Ethernet frames
@@ -161,6 +168,8 @@ tools/trace.py run/trace.txt   # decode tdfsd's frame trace
 run/rdrtest.sh             # rebuild TPCRDR, boot DOS 3.31 with LASTDRIVE=Z, load it
 FDHDA=copy-of-FD14LITE.img run/qemu-fd.sh   # FreeDOS 1.4 (installer: English,
                            # "No - Return to DOS"); D: = cdrive/
+run/dostest.py loss prompt # automatic tests on DOS 3.31, TurboDOS/PC and
+                           # FreeDOS, in a temporary directory (see its header)
 tools/shot.sh out.png      # screenshot (FreeDOS text is not at B800:0)
 run/mkfloppy.sh OUT.img 5          # DOS 3.31 boot floppy with TurboDOS/PC
 RDR=1 run/mkfloppy.sh OUT.img 5    # ... with TPCRDR (the turbodos-lab dos-1 floppies)
@@ -252,7 +261,9 @@ TPCRDR, MS-DOS 3.31 and FreeDOS 1.4 in QEMU: DIR, TYPE, COPY both ways
 (80 KB binary byte-identical, about 3 s), COMP (FCB opens), MD, CD, RD
 (refuses a non-empty directory), nested sub-directories, REN, DEL
 (refuses read-only files), ATTRIB +R/-R, GW-BASIC run from a remote drive
-with SAVE and LOAD there, and tdfsd restarts under a loaded TPCRDR.
+with SAVE and LOAD there. `run/dostest.py` stops and starts tdfsd during
+COPY, DIR and TYPE and while the PC is idle, and answers the Abort, Retry,
+Fail prompt.
 
 TPCRDR + `OSMASTRS` native FAT12/FAT16 drives (`O:=0120:O`, `P:=0120:P`)
 via `tdfsd` (`route = allow`) in QEMU (MS-DOS 3.31): `DIR O:` and `DIR P:`
