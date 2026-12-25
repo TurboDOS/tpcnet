@@ -231,6 +231,7 @@ def test_loss(d, srv):
         n = open(f, 'rb').read() if os.path.exists(f) else b''
         check(f'{p.kind}: COPY to F: fails or is whole ({len(n)} bytes)', '1 File' not in s and '1 file' not in s or n == out, s)
     for p in pcs:
+        p.run('del a:big.dat')  # FreeDOS asks before it overwrites
         s = p.run('copy f:big.dat a:big.dat', 90)
         check(f'{p.kind}: COPY from F: is whole again', p.file('BIG.DAT') == big, s)
 
@@ -251,7 +252,7 @@ def test_prompt(d, srv):
             p.start(cmd)
         for p in pcs:
             s = p.wait(asked, 60)
-            check(f'{p.kind}: {cmd}: DOS asks', 'bort' in s and 'etry' in s and 'ail' in s and 'drive F' in s, s)
+            check(f'{p.kind}: {cmd}: DOS asks', 'bort' in s and 'etry' in s and 'ail' in s and 'drive F' in s and 'ot ready' in s, s)
 
     def answer(key, good, what):
         time.sleep(0.5)

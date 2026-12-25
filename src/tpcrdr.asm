@@ -266,6 +266,11 @@ lost:   xor     byte [again],1
         mov     sp,[oldsp]
         sti
         push    ax              ; AX for INT 24h
+        mov     bx,[sda_off]    ; COMMAND.COM shows the extended error
+        push    ds
+        mov     ds,[sda_seg]
+        mov     word [bx+4],15h ; not ready
+        pop     ds
         cmp     byte [cs:fdos],0
         je      .ask
         call    hook24
