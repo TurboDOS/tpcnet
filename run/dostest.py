@@ -257,7 +257,7 @@ def test_prompt(d, srv):
             p.start(cmd)
         for p in pcs:
             s = p.wait(asked, 60)
-            check(f'{p.kind}: {cmd}: DOS asks', 'bort' in s and 'etry' in s and 'ail' in s and 'drive F' in s, s)
+            check(f'{p.kind}: {cmd}: DOS asks', 'bort' in s and 'etry' in s and 'ail' in s and 'drive F' in s and 'ot ready' in s, s)
 
     def answer(key, good, what):
         time.sleep(0.5)
