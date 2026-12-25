@@ -2184,7 +2184,7 @@ resolve:
         mov     cx,[rs_end]
         sub     cx,si
         cmp     cx,CDIRMAX
-        ja      .nc
+        ja      .long
         mov     [clen],cx
         mov     di,cdir
         push    cs
@@ -2195,6 +2195,8 @@ resolve:
 .nc:    mov     al,[cur_u]
         clc
 .r:     ret
+.long:  mov     word [clen],0FFFFh
+        jmp     .nc
 .nf:    mov     word [errw],3
         stc
         ret
@@ -2458,13 +2460,30 @@ rpcrecv:
         mov     al,[rplbuf+M_AL]
         clc
 rpcr:   ret
-rpcf:   mov     word [errw],15h ; not ready
+rpcf:   mov     word [clen],0FFFFh      ; our session is gone, and with it the
+        mov     word [live],0           ; directory and the search
+        mov     word [errw],15h ; not ready
         stc
         ret
 
 rpcsend:
         push    ax
         call    waithello       ; it may give us another node
+        mov     ax,[srvboot]    ; another tdfsd than last time?
+        cmp     ax,[lastsrv]
+        jne     .new
+        mov     ax,[srvboot+2]
+        cmp     ax,[lastsrv+2]
+        je      .same
+.new:   mov     ax,[srvboot]
+        mov     [lastsrv],ax
+        mov     ax,[srvboot+2]
+        mov     [lastsrv+2],ax
+        cmp     word [clen],0FFFFh
+        je      .same
+        pop     ax              ; it doesn't know the directory that this call
+        jmp     rpcf            ; found in our cache: start the call again
+.same:
         mov     ax,[my_node]
         mov     [reqbuf+M_SID],ax
         mov     [reqbuf+M_OID],ax
@@ -2494,6 +2513,7 @@ rpcsend:
         clc
         ret
 
+%define FAILRST
 %include "link.inc"
 
 ; ---------------------------------------------------------------------------
@@ -2523,6 +2543,7 @@ busy    db      0
 opnum   dw      0               ; the call: 2 * AL
 again   db      0               ; 1 = tried a second time
 lostip  dw      0
+lastsrv dw      0,0             ; boot id of the tdfsd of the last request
 fdos    db      0               ; 1 = FreeDOS
 ans24   db      0
 old24   dd      0

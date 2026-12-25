@@ -170,6 +170,10 @@ def test_loss(d, srv):
     open(d + '/B/TWO.TXT', 'w').write('second file\r\n')
     out = os.urandom(200000)
     open(d + '/OUT.DAT', 'wb').write(out)
+    # another BIG.DAT in a directory: a file must not turn into its namesake
+    big2 = os.urandom(300000)
+    os.mkdir(d + '/A/SUB')
+    open(d + '/A/SUB/BIG.DAT', 'wb').write(big2)
     pcs = [PC(d, k, [d + '/OUT.DAT']) for k in KINDS]
     booted(*pcs)
 
@@ -196,8 +200,29 @@ def test_loss(d, srv):
                 check(f'{p.kind}: COPY from F: fails or is whole ({when}, {len(got or b"")} bytes)',
                       '1 File' not in s and '1 file' not in s or got == big, s)
         sane(when)
+    for p in pcs:
+        if p.kind != 'pc':
+            p.run('del a:big.dat')
+            p.run('dir f:\\sub')
+            p.start('copy f:\\sub\\big.dat a:big.dat')
+    time.sleep(1.0)
     srv.stop()
     srv.start()
+    for p in pcs:
+        if p.kind != 'pc':
+            s = p.end(60)
+            check(f'{p.kind}: COPY from a directory is whole after a quick restart', p.file('BIG.DAT') == big2, s)
+            p.run('del a:big.dat')
+    sane('after a restart in a directory')
+    for p in pcs:
+        if p.kind != 'pc':
+            p.run('dir f:\\sub')
+    srv.stop()
+    srv.start()
+    for p in pcs:
+        if p.kind != 'pc':
+            s = p.run('copy f:\\sub\\big.dat a:big.dat')
+            check(f'{p.kind}: COPY from a cached directory after an idle restart', p.file('BIG.DAT') == big2, s)
     sane('after a restart while idle')
     for p in pcs:
         p.start(f'copy a:out.dat f:out{p.kind}.dat')

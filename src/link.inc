@@ -309,8 +309,10 @@ frame:  ; for us only (unicast to our MAC)
         ; finds out from the replies.) A request without its ACK is sent
         ; again; one that had its ACK gets no reply any more.
         mov     byte [lastrx],0FFh
+%ifndef FAILRST                 ; TPCRDR makes the whole call again
         cmp     byte [waitack],0
         jne     .newsrv
+%endif
         mov     byte [reset],1
 .newsrv:
         mov     [srvboot],ax
@@ -450,6 +452,10 @@ send:   cld
         call    service
         cmp     byte [waitack],0
         je      .ok
+%ifdef FAILRST
+        cmp     byte [reset],0
+        jne     .lost
+%endif
         cmp     byte [gone],0
         jne     .lost
         call    tick
