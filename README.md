@@ -106,9 +106,12 @@ What it does with each DOS call:
 | DEL, REN, ATTRIB | C19 (wildcards too), C23 (same directory only), C30 (R = t1, H/S = f3, A = t3 clear) |
 | MD, RD | as TurboDOS/PC: a free user found by T44 ".", entries made with T45 + C30 (f2, t1, f6 + byte count); RD checks the directory is empty |
 | free space | T19 |
+| lock, unlock a region (INT 21h AH=5Ch) | T46, T47; error 21h when another machine has it |
 
-Dates are 1-01-80: TurboDOS keeps none. Record locking (INT 21h AH=5Ch)
-is accepted and ignored for now, and there is no printing yet: use
+Dates are 1-01-80: TurboDOS keeps none. Locks cover whole 128-byte records,
+as TurboDOS/PC's do, so both kinds of PC can share a file. They only keep
+out other locks: tdfsd doesn't check them on a read or write. A restart of
+tdfsd drops them. There is no printing yet: use
 TurboDOS/PC on a PC that needs to print to tdfsd. To remove TPCRDR,
 reboot (there is no unload).
 
@@ -168,7 +171,7 @@ tools/trace.py run/trace.txt   # decode tdfsd's frame trace
 run/rdrtest.sh             # rebuild TPCRDR, boot DOS 3.31 with LASTDRIVE=Z, load it
 FDHDA=copy-of-FD14LITE.img run/qemu-fd.sh   # FreeDOS 1.4 (installer: English,
                            # "No - Return to DOS"); D: = cdrive/
-run/dostest.py loss prompt # automatic tests on DOS 3.31, TurboDOS/PC and
+run/dostest.py loss prompt locks   # automatic tests on DOS 3.31, TurboDOS/PC and
                            # FreeDOS, in a temporary directory (see its header)
 tools/shot.sh out.png      # screenshot (FreeDOS text is not at B800:0)
 run/mkfloppy.sh OUT.img 5          # DOS 3.31 boot floppy with TurboDOS/PC
@@ -263,7 +266,8 @@ TPCRDR, MS-DOS 3.31 and FreeDOS 1.4 in QEMU: DIR, TYPE, COPY both ways
 (refuses read-only files), ATTRIB +R/-R, GW-BASIC run from a remote drive
 with SAVE and LOAD there. `run/dostest.py` stops and starts tdfsd during
 COPY, DIR and TYPE and while the PC is idle, and answers the Abort, Retry,
-Fail prompt.
+Fail prompt; it also locks regions of one file from two PCs, with each pair
+of DOS 3.31, FreeDOS and TurboDOS/PC.
 
 TPCRDR + `OSMASTRS` native FAT12/FAT16 drives (`O:=0120:O`, `P:=0120:P`)
 via `tdfsd` (`route = allow`) in QEMU (MS-DOS 3.31): `DIR O:` and `DIR P:`
@@ -282,7 +286,7 @@ DIR and COPY. A direct job stays open (`.prn.part` in tdfsd's spool
 directory) until a program ends; TYPE and COPY don't end it, PRINT does. If tdfsd is down when TURBOPRN
 flushes its buffer, that text is lost, but the PC goes on.
 
-Not yet: printing and record locks in TPCRDR (INT 2Fh 1125h/1126h, 110Ah);
+Not yet: printing in TPCRDR (INT 2Fh 1125h/1126h);
 TurboDOS/PC locking with SHARE;
 a real PC on real Ethernet; link protocol version 2 (ACK carried in DATA:
 half the frames per request).
