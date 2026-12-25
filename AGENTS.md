@@ -176,6 +176,12 @@ QEMU's `e1000` can't run E1000PKT (no working I/O-port window).
   another for DOS 4 and later (EtherDFS's DOSSTRUC.H is the reference). It
   refuses DOS 3.0 and older. Tested: MS-DOS 3.31 and FreeDOS 1.4 in QEMU.
   Everything else in the README table is untested; say so in any claim.
+* **Two links, one redirector.** TurboDOS86 `pcsmp/freedos-ap/cktrdr.asm`
+  defines `CKTSMP` and includes `src/tpcrdr.asm` to make CKTRDR.COM, for
+  FreeDOS on a processor of a TurboDOS86 PC. Its link (`cktlink.inc`,
+  `cktinst.inc`) is there. That processor may not use I/O ports: keep them
+  out of the common code. After a change to `tpcrdr.asm` or `tdfn.inc`,
+  assemble CKTRDR too and run TurboDOS86 `pcsmp/tests/fdaptest.py`.
 * **FCB opens** need INT 2Fh AX=120Ch after the SFT is filled, or DOS
   reports "FCB unavailable".
 * **Not re-entrant.** TPCRDR runs on its own 768-byte stack and refuses a

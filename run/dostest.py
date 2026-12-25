@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Test TPCRDR and TURBOPC.DRV on emulated DOS PCs against a private tdfsd.
 
-  run/dostest.py [-k] TEST ...      TEST = loss, prompt, locks, functions, print (-k keeps the work directory)
+  run/dostest.py [-k] TEST ...      TEST = loss, prompt, abort, locks, functions, print (-k keeps the work directory)
 
 Needs qemu-system-i386, nasm and:
   TDFSD   the tdfsd program            (default tdfsd/tdfsd)
   IMAGES  directory with the floppies  (default images/): dos331rdr.img and
           dos331.img as run/mkfloppy.sh makes them, fd14.img for FreeDOS.
           They are copied, never changed.
-  TPCFILES  directory with the TurboDOS/PC programs, for the test print
+  TPCFILES  directory with the TurboDOS/PC programs, for the tests abort and print
 The programs under test are assembled from src/ and replace those on the
 floppies. Everything runs in a temporary directory; the lab is not touched.
 """
@@ -293,6 +293,34 @@ def test_prompt(d, srv):
         check(f'{p.kind}: DIR F: still works', 'ONE ' in s and 'bytes free' in s, s)
 
 
+def test_abort(d, srv):
+    """Abort while TURBOPRN (in TPCFILES) has something to print: it calls
+    TPCRDR from the timer during the question."""
+    shutil.copyfile(os.environ['TPCFILES'] + '/turboprn.com', d + '/TURBOPRN.COM')
+    shutil.copyfile(os.environ['TPCFILES'] + '/print.com', d + '/PRINT.COM')
+    open(d + '/A/ONE.TXT', 'w').write('first file\r\n')
+    open(d + '/A/BIG.TXT', 'w').write('a line to print\r\n' * 20000)
+    for k in KINDS:
+        if k == 'pc':
+            continue
+        p = PC(d, k, [d + '/TURBOPRN.COM', d + '/PRINT.COM'], ['A:TURBOPRN'])
+        booted(p)
+        p.run('a:print p=a')
+        p.start('copy f:big.txt prn')
+        time.sleep(2)
+        srv.stop()
+        s = p.wait(lambda s: s.endswith('?') and 'bort' in s, 60)
+        check(f'{k}: DOS asks', 'bort' in s, s)
+        time.sleep(2)
+        p.type('a')
+        p.end(60)
+        srv.start()
+        time.sleep(2)
+        s = p.run('type f:one.txt')
+        check(f'{k}: F: works after Abort', 'first file' in s, s)
+        p.p.kill()
+
+
 def test_locks(d, srv):
     """Two PCs lock regions of one file, with every kind on either side."""
     open(d + '/A/LOCK.DAT', 'wb').write(bytes(1000))
@@ -304,12 +332,10 @@ def test_locks(d, srv):
         for p in (one, two):
             p.start('locks')
             p.wait('= ok', 20)
-        n = {one: 1, two: 1}
 
         def key(p, k, want, what):
             p.type(k)
-            n[p] += 1
-            s = p.wait(lambda s: s.count('\n') >= n[p] and re.search('(ok|[0-9A-F]{4})$', s), 20)
+            s = p.wait(lambda s: re.search(rf'\n{k} (ok|[0-9A-F]{{4}})$', s), 20)
             check(f'{one.kind}/{two.kind}: {what}', s.endswith(f'{k} {want}'), s)
 
         key(one, 'a', 'ok', 'the first locks record 0')

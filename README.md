@@ -20,6 +20,7 @@ TPCRDR exists: [FREEDOS.md](FREEDOS.md).
 | Path | What it is |
 |---|---|
 | `src/tpcrdr.asm` → `TPCRDR.COM` | the INT 2Fh redirector (TSR) |
+| the same with `CKTSMP` defined → `CKTRDR.COM` | TPCRDR for FreeDOS on a processor of a TurboDOS86 PC; `cktrdr.asm`, its link through shared memory and its test are in TurboDOS86 `pcsmp/` |
 | `src/tpcpkt.asm` → `TURBOPC.DRV` | network driver for TurboDOS/PC 1.08 |
 | `src/tpcname.asm` → `TPCNAME.COM` | INT 21h AH=60h (truename) for TurboDOS/PC's drives, so DOS 3.31 COPY works |
 | `src/tdfn.inc` | TurboDOS functions and print routing for programs, part of TPCRDR |

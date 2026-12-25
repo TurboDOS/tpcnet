@@ -17,6 +17,12 @@
 ;                          F:=A G:=B ... M:=H). Needs LASTDRIVE=Z or so.
 ;
 ; Assemble: nasm -f bin -i src/ -o TPCRDR.COM tpcrdr.asm
+;
+; With CKTSMP defined this is CKTRDR, for FreeDOS on an application processor
+; of a TurboDOS86 PC (TurboDOS86 pcsmp/freedos-ap, which has cktrdr.asm, the
+; link cktlink.inc and the installation cktinst.inc). The messages go through
+; shared memory to the TurboDOS master, which passes on those for tdfsd. The
+; processor may not use I/O ports.
 
         cpu     8086
         bits    16
@@ -27,7 +33,11 @@
 NFILE   equ     24              ; files open at once
 FSZ     equ     40              ; file slot: used, drive, user, -, FCB(36)
 STKSZ   equ     768
+%ifdef CKTSMP
+MAXRD   equ     8               ; records per read request: the ring has 8 slots
+%else
 MAXRD   equ     128             ; records per read request (tdfsd LK_TXQ 160)
+%endif
 CDIRMAX equ     80              ; longest directory path kept in the cache
 DOSDATE equ     0021h           ; 1 Jan 1980: TurboDOS keeps no dates
 
@@ -94,7 +104,11 @@ cfg_ver db      3               ; 010B link protocol version (3 = node routing)
 cfg_srv db      0,0,0,0,0,0     ; 010C tdfsd MAC (0 = learn it)
 cfg_flg db      3               ; 0112 HELLO flags: polled peer + ask for node
 my_node dw      0100h           ; 0113 our network address
+%ifdef CKTSMP
+srv_node dw     0200h           ; 0115 the TurboDOS master
+%else
 srv_node dw     0101h           ; 0115 tdfsd's network address
+%endif
 root_usr db     0               ; 0117 user number of the root directory
 
 ; ---------------------------------------------------------------------------
@@ -108,7 +122,12 @@ fnkind  db      0,4,0,4,0,4,1,1,1,1,1,1,3,0,4,4         ; 00-0F
         db      0,4,0,4,0,0,4,4,0,0,0,4,2,0,0,0         ; 10-1F
         db      0,1,0,0,0,0,0,0,0,0,0,0,0,1,4           ; 20-2E
 
-int2f:  cmp     ah,11h
+int2f:
+%ifdef CKTSMP
+        cmp     ax,1680h        ; idle: give up the time slice
+        je      cktidle
+%endif
+        cmp     ah,11h
         jne     .chain
         or      al,al
         jnz     .fn
@@ -194,12 +213,14 @@ ours:   push    ax
         mov     al,1
         xchg    al,[cs:busy]
         or      al,al
-        pop     ax
         jz      .free
+        mov     [cs:busy],al    ; still 1 or 2: see .term
+        pop     ax
         mov     ax,1Fh          ; we are not re-entrant
         stc
         retf    2
-.free:  mov     word [cs:body],rdmain
+.free:  pop     ax
+        mov     word [cs:body],rdmain
 
 ; [busy] is ours: run [body] on our stack and return from the interrupt.
 enter:  mov     [cs:r_ax],ax
@@ -2224,7 +2245,11 @@ resolve:
         and     ah,1Fh
         mov     [cur_u],ah
         jmp     .next
-.done:  mov     si,[rs_beg]
+.done:
+%ifdef CKTSMP
+        jmp     short .nc       ; the master doesn't tell us when tdfsd has
+%endif                          ; restarted and forgotten the directory
+        mov     si,[rs_beg]
         mov     cx,[rs_end]
         sub     cx,si
         cmp     cx,CDIRMAX
@@ -2512,6 +2537,7 @@ rpcf:   mov     word [clen],0FFFFh      ; our session is gone, and with it the
 
 rpcsend:
         push    ax
+%ifndef CKTSMP
         call    waithello       ; it may give us another node
         mov     ax,[srvboot]    ; another tdfsd than last time?
         cmp     ax,[lastsrv]
@@ -2528,6 +2554,7 @@ rpcsend:
         pop     ax              ; it doesn't know the directory that this call
         jmp     rpcf            ; found in our cache: start the call again
 .same:
+%endif
         mov     ax,[my_node]
         mov     [reqbuf+M_SID],ax
         mov     [reqbuf+M_OID],ax
@@ -2558,8 +2585,12 @@ rpcsend:
         ret
 
 %include "tdfn.inc"
+%ifdef CKTSMP
+%include "cktlink.inc"
+%else
 %define FAILRST
 %include "link.inc"
+%endif
 
 ; ---------------------------------------------------------------------------
 ; Resident data
@@ -2645,7 +2676,9 @@ nsize   dw      0,0
 wend    dw      0,0
 locfn   dw      0
 
+%ifndef CKTSMP
 %include "linkdata.inc"
+%endif
 
 fname   times 11 db ' '
 oname   times 11 db ' '
@@ -2718,7 +2751,8 @@ install:
         mov     ax,[my_node]
         mov     [reqbuf+M_SID],ax
         mov     [reqbuf+M_OID],ax
-        cmp     byte [hellook],0
+%ifndef CKTSMP                  ; there it would close the image that DOS
+        cmp     byte [hellook],0        ; runs from
         je      .hook
         mov     byte [reqbuf+M_PID],0FFh        ; T0: forget our old files
         xor     al,al
@@ -2726,6 +2760,7 @@ install:
         mov     ax,RQ_T0
         call    rpc
         mov     byte [reqbuf+M_PID],0
+%endif
 .hook:  mov     ax,352Fh
         int     21h
         mov     [old2f],bx
@@ -2747,6 +2782,9 @@ install:
         sub     si,drvmap
         mov     ax,si
         mov     [spdrv],al
+%ifdef CKTSMP
+        call    ckthook
+%endif
         call    setcds
         mov     es,[2Ch]        ; free the environment
         mov     ah,49h
@@ -2892,6 +2930,10 @@ chkdrv: xor     bx,bx
         jae     .drop
         call    cdsent
         mov     dx,msg_used
+%ifdef CKTSMP
+        or      bl,bl           ; A: may take the place of the boot image
+        jz      .keep
+%endif
         test    word [es:di+43h],0C000h
         jz      .keep
 .drop:  mov     byte [drvmap+bx],0FFh
@@ -2946,6 +2988,9 @@ setcds: xor     bx,bx
         jb      .c
         ret
 
+%ifdef CKTSMP
+%include "cktinst.inc"
+%else
 ; Find the packet driver, take EtherType 88B5, say HELLO to tdfsd.
 linkup: call    findpd
         jnc     .pd
@@ -3027,6 +3072,7 @@ linkup: call    findpd
 .fail:  call    puts
         stc
         ret
+%endif
 
 cdssz   dw      81
 cdsp    dd      0
