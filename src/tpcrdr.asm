@@ -2551,10 +2551,52 @@ rpcrecv:
         call    receive
         or      al,al
         jnz     rpcf
+%ifndef CKTSMP
+        cmp     byte [rplbuf+M_AL],0FFh
+        jne     rpcok
+        mov     ax,[reqbuf+M_DID]
+        cmp     ax,[lostnod]
+        je      rpcask
+rpcok:
+%endif
         mov     al,[rplbuf+M_AL]
         clc
 rpcr:   ret
-rpcf:   mov     word [clen],0FFFFh      ; our session is gone, and with it the
+%ifndef CKTSMP
+; tdfsd answers FFh itself for a server that has gone, which also means "not
+; found", and DOS 3.31's COPY takes a failed read for the end of the file. So
+; after UNREACH ask the server something that it always answers: T10, date and
+; time. Without the server BX comes back as it was.
+rpcask: mov     si,reqbuf
+        mov     di,askbuf
+        mov     cx,13h
+        rep     movsb
+        mov     byte [askbuf+M_LEN],13h
+        mov     byte [askbuf+M_FCD],0
+        mov     byte [askbuf+M_CL],10
+        mov     word [askbuf+M_BL],0FFFFh
+        or      byte [askbuf+M_USR],20h
+        mov     word [uoff],askbuf
+        call    send
+        or      al,al
+        jnz     rpcf
+        mov     byte [askbuf],13h
+        call    receive
+        or      al,al
+        jnz     rpcf
+        cmp     word [askbuf+M_BL],0FFFFh
+        je      rpcf
+        mov     word [lostnod],0        ; it is back: FFh was its own answer
+        jmp     rpcok
+%endif
+rpcf:
+%ifndef CKTSMP
+        mov     al,[reqtag]             ; a late reply does not fit any more
+        add     al,4
+        and     al,1Ch
+        mov     [reqtag],al
+%endif
+        mov     word [clen],0FFFFh      ; our session is gone, and with it the
         mov     word [live],0           ; directory and the search
         mov     word [errw],15h ; not ready
         stc
@@ -2646,6 +2688,9 @@ opnum   dw      0               ; the call: 2 * AL
 again   db      0               ; 1 = tried a second time
 lostip  dw      0
 lastsrv dw      0,0             ; boot id of the tdfsd of the last request
+%ifndef CKTSMP
+askbuf  times 13h db 0
+%endif
 fdos    db      0               ; 1 = FreeDOS
 ans24   db      0
 old24   dd      0

@@ -5,6 +5,7 @@ F_ACK   equ     2
 F_HELLO equ     3
 F_PING  equ     4
 F_PONG  equ     5
+F_UNREACH equ   6               ; that machine has gone (link protocol version 3)
 
 LKVER   equ     1               ; link protocol version we speak
 T_RETRY equ     9               ; ticks (55 ms) before resending DATA: 500 ms
