@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Test TPCRDR and TURBOPC.DRV on emulated DOS PCs against a private tdfsd.
 
-  run/dostest.py [-k] TEST ...      TEST = loss, prompt, abort, locks, functions, print, net (-k keeps the work directory)
+  run/dostest.py [-k] TEST ...      TEST = loss, prompt, abort, locks, functions, print, net,
+                                  gone (-k keeps the work directory)
 
 Needs qemu-system-i386, nasm and:
   TDFSD   the tdfsd program            (default tdfsd/tdfsd)
@@ -590,6 +591,95 @@ def test_net(d, srv):
         check('rdr: NET STOP is refused after SHARE', 'another resident program' in s, s)
         s = p.run('type f:x.txt')
         check('rdr: and TPCRDR still works', 'from A root' in s, s)
+
+
+def test_gone(d, srv):
+    """A second tdfsd (0102) goes away while a PC waits for its answer. The first
+    one, which passes the requests on, says so with UNREACH."""
+    big = os.urandom(300000)
+    os.mkdir(d + '/M')
+    open(d + '/M/BIG.DAT', 'wb').write(big)
+    open(d + '/M/ONE.TXT', 'w').write('on the second server\r\n')
+    open(d + '/A/TWO.TXT', 'w').write('on the first server\r\n')
+    lan = f'ether = mcast:230.0.0.1:{PORT + 3}\n'
+    srv.stop()
+    with open(d + '/tdfsd.conf', 'a') as f:
+        f.write(lan + 'probe = 1\n')
+    srv.start()
+    time.sleep(1)
+    with open(d + '/member.conf', 'w') as f:
+        f.write(f'listen = none\ncontroller = no\nnode = 0x0102\nsysdir = {d}/sys\ndrive A = {d}/M\n'
+                f'mac = 02:00:54:44:02:02\n{lan}')
+
+    def member():
+        p = spawn([TDFSD, '-c', d + '/member.conf', '-v'], f'{d}/member{len(KIDS)}.log')
+        time.sleep(2)
+        return p
+
+    def stop(p):
+        p.terminate()
+        p.wait()
+
+    def asks(s):
+        return re.search(r'(Fail|ail)\)?\?\s*$', s) is not None
+
+    def abort(p, s):            # FreeDOS asks several times for one DIR
+        while asks(s):
+            n = s.count('bort')
+            p.type('a')
+            s = p.wait(lambda s: s.endswith(':\\>') or asks(s) and s.count('bort') > n, 40)
+
+    m = member()
+    for k in KINDS:
+        if k == 'pc':       # TurboDOS/PC knows one server only
+            continue
+        p = PC(d, k, [d + '/build/NET.COM'])
+        booted(p)
+        s = p.run('net use h: 0102:a')
+        s = p.run('type h:one.txt')
+        check(f'{k}: reads the second server', 'on the second' in s, s)
+        stop(m)
+        p.start('dir h:')           # the request that finds out
+        s = p.wait(asks, 40)
+        check(f'{k}: DOS asks when the second server has gone', asks(s), s)
+        m = member()
+        p.type('r')
+        s = p.end(20)
+        check(f'{k}: Retry when it is back', 'BIG ' in s and 'ONE ' in s, s)
+        stop(m)
+        p.start('dir h:')
+        abort(p, p.wait(asks, 40))
+        p.start('dir h:')           # tdfsd itself answers now
+        s = p.wait(asks, 40)
+        check(f'{k}: DOS asks again later', asks(s), s)
+        abort(p, s)
+        s = p.run('type f:two.txt')
+        check(f'{k}: the first server goes on', 'on the first' in s, s)
+        m = member()
+        s = p.run('type h:one.txt')
+        check(f'{k}: the second server is back', 'on the second' in s, s)
+        s = p.run('dir h:no.no')
+        check(f'{k}: and says itself that a file is not there', 'not found' in s.lower(), s)
+        p.start('copy h:big.dat a:big.dat')
+        time.sleep(1)
+        stop(m)
+        s = p.wait(lambda s: asks(s) or s.endswith(':\\>') and s.count('\n') > 0, 60)
+        got = p.file('BIG.DAT')
+        check(f'{k}: COPY ends, and is not cut short without a word ({len(got or b"")} bytes)',
+              'timeout' not in s and ('1 File' not in s and '1 file' not in s or got == big), s)
+        m = member()
+        abort(p, s)
+        p.run('del a:big.dat')
+        p.start('copy h:big.dat a:big.dat')
+        time.sleep(1)
+        stop(m)
+        m = member()
+        s = p.end(60)
+        got = p.file('BIG.DAT')
+        check(f'{k}: COPY over a quick restart ends ({len(got or b"")} bytes)',
+              'timeout' not in s and ('1 File' not in s and '1 file' not in s or got == big), s)
+        s = p.run('type h:one.txt')
+        check(f'{k}: and the second server works', 'on the second' in s, s)
 
 
 def main():

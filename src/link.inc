@@ -277,6 +277,8 @@ frame:  ; for us only (unicast to our MAC)
         je      .hello
         cmp     al,F_PING
         je      .ping
+        cmp     al,F_UNREACH
+        je      .unrch
 .ret:   ret
 
 .ack:   cmp     byte [hellook],0
@@ -292,6 +294,29 @@ frame:  ; for us only (unicast to our MAC)
 
 .ping:  mov     ax,F_PONG
         jmp     sendctl
+
+        ; The machine with this node has gone. If our request went to it, no
+        ; reply comes any more: tdfsd passed the request on and forgot it.
+.unrch: cmp     cx,2
+        jb      .ret
+        mov     ax,[si]
+%ifdef FAILRST
+        cmp     ax,[srv_node]           ; one of our servers? See rpcrecv
+        je      .ours
+        mov     di,drvnod
+        mov     cx,26
+        repne   scasw
+        jne     .ret
+.ours:  mov     [lostnod],ax
+%endif
+        cmp     ax,[databuf+HDR+1]      ; the node the message is for
+        jne     .ret
+        mov     byte [nodgone],1
+        ret
+%ifdef FAILRST
+.old:   mov     [lastrx],ah
+        jmp     .dup
+%endif
 
 .hello: cmp     cx,8
         jb      .ret
@@ -367,6 +392,12 @@ frame:  ; for us only (unicast to our MAC)
         jne     .ret
         cmp     cx,PENDSZ
         ja      .ret
+%ifdef FAILRST
+        mov     al,[si+3]       ; an answer to a request that we gave up?
+        and     al,1Ch
+        cmp     al,[reptag]
+        jne     .old
+%endif
         cmp     byte [npend],NPEND
 %ifdef LKSTATS
         jb      .room
@@ -435,9 +466,17 @@ send:   cld
         pop     cx
         pop     ds
         mov     [datalen],cx
+%ifdef FAILRST
+        mov     al,[reqtag]     ; bits 2-4 of MSGPID: the reply has them too
+        or      al,[databuf+HDR+3]
+        mov     [databuf+HDR+3],al
+        and     al,1Ch
+        mov     [reptag],al
+%endif
         mov     byte [waitack],1
         mov     byte [reset],0
         mov     byte [gone],0
+        mov     byte [nodgone],0
         mov     byte [sends],0
         call    quiet
 .tx:    mov     si,databuf
@@ -503,6 +542,8 @@ receive:
         call    service
         cmp     byte [npend],0
         jne     .have
+        cmp     byte [nodgone],0
+        jne     .fail           ; the link to tdfsd itself is fine
         cmp     byte [reset],0
         jne     .over
         cmp     byte [gone],0

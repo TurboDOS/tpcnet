@@ -94,6 +94,13 @@ DOS the way MSCDEX and EtherDFS do:
 * Each call becomes the TurboDOS messages TurboDOS/PC sends (table in the
   README). Open files are kept in a 24-entry table of TurboDOS FCBs (with
   tdfsd's handle token); the SFT's start-cluster field holds the index.
+* A second server may go away while the link to tdfsd is fine. tdfsd then
+  sends UNREACH, and a request that waits for that server fails. tdfsd
+  answers later requests to it with AL = FFh, which also means "not found"
+  or the end of a file, so after UNREACH an FFh from that server counts only
+  once it has answered T10 (date and time). Bits 2-4 of MSGPID change after
+  every failed call, and a reply with others is dropped: an answer from
+  before the failure must not be taken for the next one's.
 * Searches: tdfsd keeps one search per session, so the DOS search block
   records how many entries were taken and a search id; if another search
   ran in between, TPCRDR searches again and skips.

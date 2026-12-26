@@ -29,6 +29,12 @@ pingat     dw  0
 pings      db  0
 gone       db  0
 reset      db  0
+nodgone    db  0                ; the machine our request went to has gone
+%ifdef FAILRST
+reqtag     db  0                ; goes into MSGPID, another one after a failure
+reptag     db  0                ; what the reply must have there
+lostnod    dw  0                ; a server of ours that has gone, 0 = none
+%endif
 txseq      db  0
 lastrx     db  0FFh
 waitack    db  0

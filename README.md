@@ -119,7 +119,9 @@ tdfsd drops them.
 When tdfsd stops answering, TPCRDR tries the call a second time, then has
 DOS ask `Abort, Retry, Fail?` as for a drive that isn't ready. A short
 restart of tdfsd therefore only makes a COPY wait: tdfsd opens the file
-again by name. After a longer one, start tdfsd and press R. TurboDOS/PC
+again by name. After a longer one, start tdfsd and press R. The same holds
+for a second server, whose drives come through the first tdfsd: when it goes
+away, DOS asks, and the drives of the first one go on. TurboDOS/PC
 doesn't ask: its COPY from a remote drive takes a server that goes away for
 the end of the file, and leaves a short file with "1 File(s) copied".
 
@@ -224,7 +226,7 @@ tools/trace.py run/trace.txt   # decode tdfsd's frame trace
 run/rdrtest.sh             # rebuild TPCRDR, boot DOS 3.31 with LASTDRIVE=Z, load it
 FDHDA=copy-of-FD14LITE.img run/qemu-fd.sh   # FreeDOS 1.4 (installer: English,
                            # "No - Return to DOS"); D: = cdrive/
-run/dostest.py loss prompt abort locks functions print net  # automatic tests on DOS 3.31, TurboDOS/PC and
+run/dostest.py loss prompt abort locks functions print net gone  # automatic tests on DOS 3.31, TurboDOS/PC and
                            # FreeDOS, in a temporary directory (see its header)
 tools/shot.sh out.png      # screenshot (FreeDOS text is not at B800:0)
 run/mkfloppy.sh OUT.img 5          # DOS 3.31 boot floppy with TurboDOS/PC
