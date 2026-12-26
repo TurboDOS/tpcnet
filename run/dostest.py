@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test TPCRDR and TURBOPC.DRV on emulated DOS PCs against a private tdfsd.
 
-  run/dostest.py [-k] TEST ...      TEST = loss, prompt, abort, locks, functions, print (-k keeps the work directory)
+  run/dostest.py [-k] TEST ...      TEST = loss, prompt, abort, locks, functions, print, net (-k keeps the work directory)
 
 Needs qemu-system-i386, nasm and:
   TDFSD   the tdfsd program            (default tdfsd/tdfsd)
@@ -9,6 +9,7 @@ Needs qemu-system-i386, nasm and:
           dos331.img as run/mkfloppy.sh makes them, fd14.img for FreeDOS.
           They are copied, never changed.
   TPCFILES  directory with the TurboDOS/PC programs, for the tests abort and print
+          (and net, which leaves out printing without them)
 The programs under test are assembled from src/ and replace those on the
 floppies. Everything runs in a temporary directory; the lab is not touched.
 """
@@ -444,6 +445,153 @@ def test_print(d, srv):
         p.p.kill()
 
 
+def test_net(d, srv):
+    """NET.COM: drives, printer, clock, and removing TPCRDR."""
+    com = d + '/LOADSEG.COM'
+    assemble(HERE + '/dos/loadseg.asm', com)
+    files = [com, d + '/build/NET.COM']
+    if 'TPCFILES' in os.environ:
+        files.append(d + '/TURBOPRN.COM')
+        shutil.copyfile(os.environ['TPCFILES'] + '/turboprn.com', files[-1])
+    for x, text in (('A', 'from A'), ('B', 'from B')):
+        os.mkdir(f'{d}/{x}/SUB')
+        open(f'{d}/{x}/SUB/X.TXT', 'w').write(text + ' sub\r\n')
+        open(f'{d}/{x}/X.TXT', 'w').write(text + ' root\r\n')
+    for k in KINDS:
+        if k == 'pc':
+            continue
+        p = PC(d, k, files)
+        booted(p)
+
+        def net(cmd, want, what, no=None):
+            s = p.run('a:' + cmd)
+            check(f'{k}: {cmd}: {what}', all(w in s for w in ([want] if isinstance(want, str) else want)) and
+                  (no is None or no not in s) and 'timeout' not in s, s)
+            return s
+
+        def seg():
+            return int(re.search(r'\n([0-9A-F]{4})\n', p.run('a:loadseg'))[1], 16)
+
+        net('net', ['Server 0101 answers, address 02:00:54:44:46:53', 'F: = A\n', 'G: = B\n', 'LPT1: = local printer'],
+            'shows everything')
+        net('net use h: b', 'H: = B', 'a new drive', 'Warning')
+        s = p.run('type h:\\sub\\x.txt')
+        check(f'{k}: H: is drive B', 'from B sub' in s, s)
+        net('net use h: 0101:a', 'H: = A', 'another drive', 'Warning')
+        s = p.run('type h:\\sub\\x.txt')
+        check(f'{k}: H: is drive A, not the directory of B from the cache', 'from A sub' in s, s)
+        s = p.run('dir h:')
+        check(f'{k}: DIR H:', 'SUB' in s and 'bytes free' in s, s)
+        s = p.run('copy h:x.txt g:new.txt')
+        check(f'{k}: COPY H: to G:', os.path.exists(d + '/B/NEW.TXT') and b'from A root' in open(d + '/B/NEW.TXT', 'rb').read(), s)
+        p.run('del g:new.txt')
+        net('NET USE I:=B:', 'I: = B', 'written as for TPCRDR')
+        net('net use i: /d', 'I: is disconnected', 'gone')
+        s = p.run('i:')
+        check(f'{k}: DOS has no I: any more', 'nvalid' in s, s)
+        net('net', 'H: = A', 'without I:', 'I: =')
+        net('net use i: a', 'I: = A', 'and back', 'Warning')
+        s = p.run('type i:x.txt')
+        check(f'{k}: I: works again', 'from A root' in s, s)
+        net('net use j: p', ['J: = P', 'no such drive'], 'a drive the server does not have')
+        net('net use j: 0177:a', ['J: = 0177:A', 'does not answer'], 'a server that is not there')
+        net('net use j: /delete', 'J: is disconnected', 'gone')
+        for cmd, want in (('net use a: a', 'already in use'), ('net use a: /d', 'not a drive of TPCRDR'),
+                          ('net use k: /d', 'not a drive of TPCRDR'), ('net use h: q', 'wrong command'),
+                          ('net use h: a b', 'wrong command'), ('net use h:', 'wrong command'), ('net foo', 'wrong command'),
+                          ('net use lpt1: q', 'wrong command'), ('net stop now', 'wrong command'), ('net /?', 'NET STOP'),
+                          ('net use f: /d < f:x.txt', 'a file is open'), ('net stop < f:x.txt', 'a file is open')):
+            net(cmd, want, 'refused' if 'net /?' != cmd else 'help')
+        p.run('f:')
+        net('net use f: /d', 'current drive', 'refused on F:')
+        net('net use f: b', 'current drive', 'refused on F:')
+        net('net stop', 'current drive', 'refused on F:')
+        net('net use h: /d', 'H: is disconnected', 'fine on F:')
+        p.run('a:')
+        if k == 'rdr':
+            p.start('comp f:x.txt i:x.txt')     # opens with FCBs
+            p.wait('(Y/N)?', 30)
+            p.type('n')
+            p.end()
+            net('net use i: /d', 'I: is disconnected', 'after COMP')
+        else:
+            net('net use i: /d', 'I: is disconnected', 'gone')
+        s = net('net time', time.strftime('set to %Y-%m-%d %H:'), 'shows the time of the server')
+        p.start('date')
+        s = p.wait('nter new date', 20)
+        check(f'{k}: NET TIME sets the clock', re.search(time.strftime('%m-%d-(20)?%y'), s) is not None, s)
+        p.type('\n')
+        p.end()
+
+        # printing. The PC has no TURBOPRN yet.
+        net('net use lpt1: a', ['LPT1: = printer A', 'Load TURBOPRN'], 'says what is missing')
+        net('net use lpt1: /d', 'LPT1: = local printer', 'back')
+
+        # and out of memory, twice
+        big = seg()
+        net('net stop', 'TPCRDR is removed', 'done')
+        small = seg()
+        check(f'{k}: NET STOP frees the memory ({(big - small) * 16} bytes)', big - small > 900, f'{big:04X} {small:04X}')
+        net('net', 'not loaded', 'nothing there')
+        s = [p.run(f'dir {x}:').lower().replace(x + ':', '?:') for x in 'fz']
+        check(f'{k}: F: is gone: DOS says the same as for Z:', s[0] == s[1] and 'bytes free' not in s[0], '\n'.join(s))
+        s = p.run('tpcrdr f:=b')
+        check(f'{k}: TPCRDR loads again', 'F: = B' in s and 'tdfsd at' in s, s)
+        s = p.run('type f:x.txt')
+        check(f'{k}: and works', 'from B root' in s, s)
+        s = p.run('type f:\\sub\\x.txt')
+        check(f'{k}: and works in a directory', 'from B sub' in s, s)
+        check(f'{k}: at the same place', seg() == big)
+        srv.stop()
+        net('net', ['0101 does not answer', 'F: = B'], 'without the server')
+        net('net time', 'does not tell the time', 'without the server')
+        net('net use g: a', ['G: = A', 'does not answer'], 'without the server')
+        net('net stop', 'TPCRDR is removed', 'without the server')
+        srv.start()
+        check(f'{k}: the memory is free again', seg() == small)
+        p.run('tpcrdr f:=a')
+        s = p.run('type f:x.txt')
+        check(f'{k}: loaded a third time', 'from A root' in s, s)
+        if 'TPCFILES' not in os.environ:
+            continue
+
+        p.run('turboprn')
+        n = len([x for x in os.listdir(d + '/spool') if x.endswith('.prn')])
+
+        def job(what):
+            nonlocal n
+            time.sleep(1)
+            fs = sorted((f'{d}/spool/{x}' for x in os.listdir(d + '/spool') if x.endswith('.prn')), key=os.path.getmtime)
+            check(f'{k}: {what}', len(fs) == n + 1 and b'from A root' in open(fs[-1], 'rb').read(), fs)
+            n = len(fs)
+
+        net('net use lpt1: a', 'LPT1: = printer A', 'direct', 'TURBOPRN')
+        p.run('copy f:x.txt prn')
+        net('net', 'LPT1: = printer A', 'shown, and it ends the job')
+        job('a direct job')
+        net('net use lpt1: queue=b', 'LPT1: = spooled on F: for queue B', 'spooled')
+        p.run('copy f:x.txt prn')
+        net('net use f: b', 'printing is spooled', 'refused')
+        job('a spooled job')
+        net('net use g: b', 'G: = B', 'another drive')
+        net('net use lpt1: /d', 'LPT1: = local printer', 'back')
+        net('net use f: /d', 'F: is disconnected', 'the spool drive goes')
+        net('net use lpt1: q=a', 'LPT1: = spooled on G: for queue A', 'and G: takes its place')
+        net('net use lpt1: /d', 'LPT1: = local printer', 'back')
+        net('net use g: /d', 'G: is disconnected', 'no drive is left')
+        net('net', 'No drives', 'says so')
+        net('net use lpt1: q=a', 'no drive to spool to', 'refused')
+        net('net stop', 'TURBOPRN is loaded', 'refused')
+        p.p.kill()
+    if 'rdr' in KINDS:      # SHARE takes INT 2Fh after TPCRDR
+        p = PC(d, 'rdr', files, ['SHARE'])
+        booted(p)
+        s = p.run('a:net stop')
+        check('rdr: NET STOP is refused after SHARE', 'another resident program' in s, s)
+        s = p.run('type f:x.txt')
+        check('rdr: and TPCRDR still works', 'from A root' in s, s)
+
+
 def main():
     args = sys.argv[1:]
     keep = '-k' in args
@@ -453,7 +601,7 @@ def main():
     for t in tests:
         d = tempfile.mkdtemp(prefix='dostest-')
         os.mkdir(d + '/build')
-        for o, s in (('TURBOPC.DRV', 'tpcpkt'), ('TPCRDR.COM', 'tpcrdr'), ('TPCNAME.COM', 'tpcname')):
+        for o, s in (('TURBOPC.DRV', 'tpcpkt'), ('TPCRDR.COM', 'tpcrdr'), ('TPCNAME.COM', 'tpcname'), ('NET.COM', 'net')):
             assemble(f'{TOP}/src/{s}.asm', f'{d}/build/{o}')
         print(f'== {t} ({d})', flush=True)
         try:

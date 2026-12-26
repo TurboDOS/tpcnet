@@ -103,6 +103,12 @@ DOS the way MSCDEX and EtherDFS do:
   AX=FF00h/FF01h). The routing of C5, T27, T28 and T31 follows LSTMGR and
   SPOOLR of TurboDOS: 128 characters go out as one T32 (direct) or one
   record of `-PRINTq.nnn` (spooled, T30 at the end).
+* NET.COM changes the drive tables, the CDS and the interrupt vectors
+  itself, so TPCRDR only has to say where they are: INT 2Fh AX=11FEh,
+  BX=4E45h returns ES:BX -> a table of offsets (`src/netapi.inc`). A drive
+  that changes also loses its FATDIR probe, the cached directory and the
+  search. NET STOP releases the packet type first: if the driver refuses,
+  the receive upcall must stay in memory, and nothing has changed yet.
 * It runs on its own 768-byte stack and refuses to be re-entered.
 * `send` waits until tdfsd has answered the HELLO, and drops replies to
   requests that were given up; ACK and DATA from before that HELLO are

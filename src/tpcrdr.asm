@@ -16,6 +16,8 @@
 ;   TPCRDR [X:=Y ...]      map DOS drive X to tdfsd drive Y (default
 ;                          F:=A G:=B ... M:=H). Needs LASTDRIVE=Z or so.
 ;
+; NET.COM (net.asm) changes the drives afterwards and removes TPCRDR.
+;
 ; Assemble: nasm -f bin -i src/ -o TPCRDR.COM tpcrdr.asm
 ;
 ; With CKTSMP defined this is CKTRDR, for FreeDOS on an application processor
@@ -29,9 +31,10 @@
         org     100h
 
 %include "linkdef.inc"
+%include "netapi.inc"
 
 NFILE   equ     24              ; files open at once
-FSZ     equ     40              ; file slot: used, drive, user, -, FCB(36)
+FSZ     equ     40              ; file slot: used, drive, user, DOS drive, FCB(36)
 STKSZ   equ     768
 %ifdef CKTSMP
 MAXRD   equ     8               ; records per read request: the ring has 8 slots
@@ -111,6 +114,15 @@ srv_node dw     0101h           ; 0115 tdfsd's network address
 %endif
 root_usr db     0               ; 0117 user number of the root directory
 
+; Offsets for NET.COM, in the order of netapi.inc.
+netapi  dw      drvmap, drvnod, drvfat, srv_node, my_node, clen, live
+        dw      ftab, NFILE, FSZ, int2f, old2f, int21, old21
+%ifdef CKTSMP
+        dw      0, 0, 0, 0
+%else
+        dw      handle, pktint, srvmac, hellook
+%endif
+
 ; ---------------------------------------------------------------------------
 ; INT 2Fh
 
@@ -136,7 +148,7 @@ int2f:
 .fn:    cmp     al,22h
         je      .term
         cmp     al,2Eh
-        ja      .chain
+        ja      .net
         push    bx
         mov     bl,al
         xor     bh,bh
@@ -189,6 +201,17 @@ int2f:
 .chain0:
         pop     bx
 .chain: jmp     far [cs:old2f]
+
+.net:   cmp     ax,NA_FN        ; NET.COM looks for us
+        jne     .chain
+        cmp     bx,NA_ASK
+        jne     .chain
+        push    cs
+        pop     es
+        mov     bx,netapi
+        mov     cx,NA_VER
+        mov     ax,NA_ANS
+        iret
 
 ; A program ends. If that was Abort at our prompt, the call it was in is over.
 ; Its print job ends too.
@@ -971,6 +994,8 @@ fillsft:
         mov     [di+1],bl
         mov     bl,[ouser]
         mov     [di+2],bl
+        mov     bl,[drv]
+        mov     [di+3],bl
         add     di,4
         mov     si,rplbuf+M_FCB
         mov     cx,36
