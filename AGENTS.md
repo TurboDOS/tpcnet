@@ -115,9 +115,11 @@ shipped system does what the manuals describe.
 | `src/tpcrdr.asm` | TPCRDR, the INT 2Fh redirector (TSR) |
 | `src/tpcpkt.asm` | TURBOPC.DRV for TurboDOS/PC |
 | `src/tpcname.asm` | TPCNAME.COM: INT 21h AH=60h truename for TurboDOS/PC drives |
+| `src/net.asm` | NET.COM: drives, printer, clock, unloading, for a loaded TPCRDR or CKTRDR |
+| `src/netapi.inc` | the table of offsets that TPCRDR gives NET |
 | `src/tdfn.inc` | INT 21h AX=FF00h/FF01h and print routing, part of TPCRDR |
 | `src/link.inc`, `linkdef.inc`, `linkdata.inc` | tdfsd link protocol over a packet driver, shared by TPCRDR and TPCPKT |
-| `build.sh` | assembles all three into `build/` and copies them to `cdrive/` |
+| `build.sh` | assembles all of them into `build/` and copies them to `cdrive/` |
 | `run/` | QEMU test rig: DOS 3.31 and FreeDOS VMs, a private tdfsd, `mkfloppy.sh` |
 | `tools/` | `dosctl.py` (keys and screen over the QEMU monitor), `shot.sh`, `trace.py` (decode a tdfsd frame trace), `fat12.py` |
 | `patches-tdfsd/` | the tdfsd changes DOS clients need; all are in tdfsd main now (PR 4, PR 6) |
@@ -135,8 +137,8 @@ commercial files: never add them.
 
 build.sh defaults to the lab's nasm (`~/src/turbodos-lab/tools/bin/nasm`)
 and copies its outputs into `cdrive/`, so it fails where `cdrive/` does not
-exist. In a fresh clone, run the three `nasm` lines from build.sh yourself
-with `NASM=nasm`, or `mkdir cdrive` first. A clean assemble of all three
+exist. In a fresh clone, run the `nasm` lines from build.sh yourself
+with `NASM=nasm`, or `mkdir cdrive` first. A clean assemble of all
 is the only check that runs without the DOS images.
 
 The QEMU rig (needs the images and `cdrive/`, so John's machine only):
@@ -154,8 +156,8 @@ tools/trace.py run/trace.txt
 tdfsd (`TDFSD=`) and the boot floppies (`IMAGES=`), so it also runs in a
 cloud session with copies of the lab's floppies; its header says how. Run it
 after any change to `src/`; `KINDS=rdr`, `pc` or `fd` picks one kind of PC,
-and several can run at the same time. The `functions` and `print` tests also
-need the TurboDOS/PC files (`TPCFILES=`): never commit those.
+and several can run at the same time. The `functions`, `print` and `abort` tests
+also need the TurboDOS/PC files (`TPCFILES=`), `net` its printing part: never commit those.
 
 The rig's tdfsd is separate from the lab's (UDP 7110, not 7011), so tests
 here don't disturb the running lab. The lab's dos-1 and fdos-1 boot
@@ -182,6 +184,11 @@ QEMU's `e1000` can't run E1000PKT (no working I/O-port window).
   `cktinst.inc`) is there. That processor may not use I/O ports: keep them
   out of the common code. After a change to `tpcrdr.asm` or `tdfn.inc`,
   assemble CKTRDR too and run TurboDOS86 `pcsmp/tests/fdaptest.py`.
+* **NET.COM writes into TPCRDR's tables.** After a change to the drive
+  tables, `ftab`, `clen`, `live`, the hooks or the packet driver handle,
+  check `netapi.inc` and net.asm, and raise `NA_VER` if an old NET would do
+  harm. Whatever TPCRDR caches per drive, `setmap` in net.asm must reset.
+  A new interrupt hook must be put back by NET STOP.
 * **FCB opens** need INT 2Fh AX=120Ch after the SFT is filled, or DOS
   reports "FCB unavailable".
 * **Not re-entrant.** TPCRDR runs on its own 768-byte stack and refuses a

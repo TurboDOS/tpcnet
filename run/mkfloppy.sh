@@ -18,7 +18,7 @@
 # images/fd14/bin (ATTRIB, FC, MEM, MORE, EDIT, XCOPY, DELTREE) are
 # copied from FD14LITE.img's FREEDOS\BIN.
 # Needs images/MSDOS331.img and, in cdrive/, ne2000q.com and the TurboDOS/PC
-# files (turbopc2/3.com); build.sh puts turbopc.drv and tpcname.com there.
+# files (turbopc2/3.com); build.sh puts turbopc.drv, tpcname.com, tpcrdr.com and net.com there.
 set -e
 cd "$(dirname "$0")/.."
 OUT=$1; IRQ=${2:-5}
@@ -35,14 +35,14 @@ F="python3 tools/fat12.py $OUT"
 T=$(mktemp -d)
 if [ -n "$FD" ]; then
 cp images/FD14BOOT.img "$OUT"
-for f in $PKTF cdrive/tpcrdr.com images/fd14/bin/*; do
+for f in $PKTF cdrive/tpcrdr.com cdrive/net.com images/fd14/bin/*; do
     $F put $f $(basename $f | tr a-z A-Z)
 done
 printf 'FILES=20\r\nBUFFERS=10\r\nLASTDRIVE=Z\r\n' > $T/CONFIG.SYS
 printf '@ECHO OFF\r\nPROMPT $P$G\r\n%s\r\nTPCRDR\r\n' "$PKT" > $T/AUTOEXEC.BAT
 else
 cp images/MSDOS331.img "$OUT"
-for f in $PKTF cdrive/turbopc.drv cdrive/turbopc2.com cdrive/turbopc3.com cdrive/tpcname.com cdrive/tpcrdr.com; do
+for f in $PKTF cdrive/turbopc.drv cdrive/turbopc2.com cdrive/turbopc3.com cdrive/tpcname.com cdrive/tpcrdr.com cdrive/net.com; do
     $F put $f $(basename $f | tr a-z A-Z)
 done
 fi

@@ -23,9 +23,10 @@ TPCRDR exists: [FREEDOS.md](FREEDOS.md).
 | the same with `CKTSMP` defined → `CKTRDR.COM` | TPCRDR for FreeDOS on a processor of a TurboDOS86 PC; `cktrdr.asm`, its link through shared memory and its test are in TurboDOS86 `pcsmp/` |
 | `src/tpcpkt.asm` → `TURBOPC.DRV` | network driver for TurboDOS/PC 1.08 |
 | `src/tpcname.asm` → `TPCNAME.COM` | INT 21h AH=60h (truename) for TurboDOS/PC's drives, so DOS 3.31 COPY works |
+| `src/net.asm` → `NET.COM` | changes TPCRDR's drives and printer, sets the clock, removes TPCRDR; `netapi.inc` is what TPCRDR tells it |
 | `src/tdfn.inc` | TurboDOS functions and print routing for programs, part of TPCRDR |
 | `src/link.inc`, `linkdef.inc`, `linkdata.inc` | tdfsd link protocol over a DOS packet driver, shared by TPCRDR and TPCPKT |
-| `build.sh` | assembles all three into `build/` (and copies them to `cdrive/`) |
+| `build.sh` | assembles all of them into `build/` (and copies them to `cdrive/`) |
 | `patches-tdfsd/` | the tdfsd changes DOS clients need, as patches (all in tdfsd main since PR 4 and PR 6) |
 | `run/` | QEMU test rig: MS-DOS 3.31 and FreeDOS 1.4 VMs, a private tdfsd, boot floppy builder |
 | `tools/` | `dosctl.py` (type keys, read the screen via the QEMU monitor), `shot.sh` (screenshot), `trace.py` (decode a tdfsd frame trace), `fat12.py` (put files on a floppy image), `getpktdrv.sh` (fetch the PCI packet drivers) |
@@ -43,7 +44,7 @@ Needs NASM (any 2.x). The binaries are plain 8086 code.
 ./build.sh                       # NASM=/path/to/nasm ./build.sh to pick one
 ```
 
-gives `build/TPCRDR.COM` (about 12.5 KB), `build/TURBOPC.DRV` and
+gives `build/TPCRDR.COM`, `build/NET.COM`, `build/TURBOPC.DRV` and
 `build/TPCNAME.COM`.
 
 ## DOS versions
@@ -113,7 +114,7 @@ What it does with each DOS call:
 Dates are 1-01-80: TurboDOS keeps none. Locks cover whole 128-byte records,
 as TurboDOS/PC's do, so both kinds of PC can share a file. They only keep
 out other locks: tdfsd doesn't check them on a read or write. A restart of
-tdfsd drops them. To remove TPCRDR, reboot (there is no unload).
+tdfsd drops them.
 
 When tdfsd stops answering, TPCRDR tries the call a second time, then has
 DOS ask `Abort, Retry, Fail?` as for a drive that isn't ready. A short
@@ -121,6 +122,37 @@ restart of tdfsd therefore only makes a COPY wait: tdfsd opens the file
 again by name. After a longer one, start tdfsd and press R. TurboDOS/PC
 doesn't ask: its COPY from a remote drive takes a server that goes away for
 the end of the file, and leaves a short file with "1 File(s) copied".
+
+### NET: drives, printer and clock afterwards
+
+`NET.COM` works with a TPCRDR (or CKTRDR) that is loaded. It is an ordinary
+program and takes no memory afterwards; TPCRDR grew by 80 bytes for it.
+
+```
+NET                      show the server, the drives and the printer
+NET USE H: A             H: = drive A of the server
+NET USE O: 0120:O        O: = drive O of server 0120
+NET USE H: /D            disconnect H:
+NET USE LPT1: A          print on printer A of the server
+NET USE LPT1: QUEUE=A    print by way of queue A
+NET USE LPT1: /D         print on this PC
+NET TIME                 set the clock of this PC from the server
+NET STOP                 remove TPCRDR from memory
+```
+
+* `NET USE` takes a free letter or one that TPCRDR has already, and refuses
+  the current drive, a drive with an open file and the drive that printing
+  is spooled to. It warns when the server doesn't answer or has no such
+  drive, but connects the letter all the same. It can't see files that a
+  program opened with the TurboDOS functions below.
+* `NET USE LPT1:` does what `PRINT` of TurboDOS/PC does and needs TURBOPRN
+  too. Printers and queues are those of the default server. Spool files go
+  to the drive that `PRINT DRIVE=` chose last, at first the first one.
+  TURBOPRN sends LPT2 and LPT3 the same way as LPT1.
+* `NET STOP` gives back all memory. It refuses while a file is open, the
+  current drive is on the server, TURBOPRN is loaded, or a program loaded
+  later (SHARE) has taken INT 21h or 2Fh. CKTRDR can't be removed.
+* The exit code is 1 when a command was refused.
 
 ### TurboDOS functions and printing
 
@@ -192,7 +224,7 @@ tools/trace.py run/trace.txt   # decode tdfsd's frame trace
 run/rdrtest.sh             # rebuild TPCRDR, boot DOS 3.31 with LASTDRIVE=Z, load it
 FDHDA=copy-of-FD14LITE.img run/qemu-fd.sh   # FreeDOS 1.4 (installer: English,
                            # "No - Return to DOS"); D: = cdrive/
-run/dostest.py loss prompt locks functions print  # automatic tests on DOS 3.31, TurboDOS/PC and
+run/dostest.py loss prompt abort locks functions print net  # automatic tests on DOS 3.31, TurboDOS/PC and
                            # FreeDOS, in a temporary directory (see its header)
 tools/shot.sh out.png      # screenshot (FreeDOS text is not at B800:0)
 run/mkfloppy.sh OUT.img 5          # DOS 3.31 boot floppy with TurboDOS/PC
@@ -290,7 +322,8 @@ COPY, DIR and TYPE and while the PC is idle, and answers the Abort, Retry,
 Fail prompt; it also locks regions of one file from two PCs, with each pair
 of DOS 3.31, FreeDOS and TurboDOS/PC. It compares 43 function calls with
 TurboDOS/PC's answers, and prints with the original TURBOPRN and PRINT, both
-direct and spooled, also with tdfsd stopped in between.
+direct and spooled, also with tdfsd stopped in between. Its test `net` runs
+all NET commands, with the refusals, and loads TPCRDR again after NET STOP.
 
 TPCRDR + `OSMASTRS` native FAT12/FAT16 drives (`O:=0120:O`, `P:=0120:P`)
 via `tdfsd` (`route = allow`) in QEMU (MS-DOS 3.31): `DIR O:` and `DIR P:`
