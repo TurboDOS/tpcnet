@@ -121,6 +121,7 @@ shipped system does what the manuals describe.
 | `src/link.inc`, `linkdef.inc`, `linkdata.inc` | tdfsd link protocol over a packet driver, shared by TPCRDR and TPCPKT |
 | `build.sh` | assembles all of them into `build/` and copies them to `cdrive/` |
 | `run/` | QEMU test rig: DOS 3.31 and FreeDOS VMs, a private tdfsd, `mkfloppy.sh` |
+| `W5300.md`, `run/make-w53-zip.sh` | guide for users of the S-100 W5300 card with DOS, and the zip for them. A change in how TPCRDR or NET is used goes into the guide too |
 | `tools/` | `dosctl.py` (keys and screen over the QEMU monitor), `shot.sh`, `trace.py` (decode a tdfsd frame trace), `fat12.py` |
 | `patches-tdfsd/` | the tdfsd changes DOS clients need; all are in tdfsd main now (PR 4, PR 6) |
 

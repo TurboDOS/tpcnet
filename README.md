@@ -31,6 +31,7 @@ TPCRDR exists: [FREEDOS.md](FREEDOS.md).
 | `run/` | QEMU test rig: MS-DOS 3.31 and FreeDOS 1.4 VMs, a private tdfsd, boot floppy builder |
 | `tools/` | `dosctl.py` (type keys, read the screen via the QEMU monitor), `shot.sh` (screenshot), `trace.py` (decode a tdfsd frame trace), `fat12.py` (put files on a floppy image), `getpktdrv.sh` (fetch the PCI packet drivers) |
 | `DESIGN.md`, `FREEDOS.md` | design notes, FreeDOS assessment |
+| `W5300.md`, `run/make-w53-zip.sh` | guide for DOS on an S-100 machine with the W5300 Ethernet card, and the script that packs it with the programs and tdfsd into a zip for users |
 
 Not in git (see `.gitignore`): DOS disk images, the TurboDOS/PC
 distribution files, reference clones (`refs/`), the tdfsd working copy
